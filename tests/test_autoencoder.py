@@ -162,6 +162,29 @@ def test_false_positive_rate_with_realistic_normalized_noise():
     assert max_fpr_seen < 0.2, f"false positive rate too high on realistic data: {max_fpr_seen:.0%}"
 
 
+def test_persistence_single_hit_does_not_flag():
+    state, flagged = autoencoder.update_anomaly_persistence(autoencoder.AnomalyPersistence(), True)
+    assert flagged is False
+    assert state.consecutive_hits == 1
+
+
+def test_persistence_required_consecutive_hits_flags():
+    state = autoencoder.AnomalyPersistence()
+    for _ in range(autoencoder.ANOMALY_PERSISTENCE_REQUIRED - 1):
+        state, flagged = autoencoder.update_anomaly_persistence(state, True)
+        assert flagged is False
+    state, flagged = autoencoder.update_anomaly_persistence(state, True)
+    assert flagged is True
+
+
+def test_persistence_gap_resets_progress():
+    state = autoencoder.AnomalyPersistence()
+    state, _ = autoencoder.update_anomaly_persistence(state, True)
+    state, flagged = autoencoder.update_anomaly_persistence(state, False)  # gap
+    assert flagged is False
+    assert state.consecutive_hits == 0
+
+
 def test_normalize_for_fusion_clips_at_one():
     assert autoencoder.normalize_for_fusion(error=10.0, threshold=1.0) == 1.0
 

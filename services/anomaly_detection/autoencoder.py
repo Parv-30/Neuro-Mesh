@@ -27,6 +27,15 @@ TRAIN_LR = 1e-3
 N_FOLDS = 5
 ANOMALY_STD_MULTIPLIER = 3.0  # threshold = mean_error + 3*std_error (ML doc §4)
 
+# A 3-sigma threshold on ~40-sample calibration data still has a real
+# single-reading false-positive rate -- confirmed live, isolated healthy
+# agents on a single noisy sample. Require a SUSTAINED signal before
+# treating it as a real anomaly, same pattern already proven in this
+# codebase (security_monitoring's rule window, collusion_detection's
+# persistence guardrail): one noisy reading shouldn't isolate an agent,
+# several in a row should.
+ANOMALY_PERSISTENCE_REQUIRED = 2
+
 
 class Autoencoder(nn.Module):
     def __init__(self):
@@ -140,6 +149,23 @@ def reconstruction_error(model: Autoencoder, vector: list[float]) -> float:
 
 def is_anomalous(error: float, threshold: float) -> bool:
     return error > threshold
+
+
+@dataclass
+class AnomalyPersistence:
+    consecutive_hits: int = 0
+
+
+def update_anomaly_persistence(state: AnomalyPersistence, raw_is_anomalous: bool) -> tuple[AnomalyPersistence, bool]:
+    """A gap resets progress, same reasoning as
+    collusion_detection/signals.py::update_persistence -- a single good
+    reading in between two bad ones means it wasn't sustained, so it
+    shouldn't count toward flagging.
+    """
+    if not raw_is_anomalous:
+        return AnomalyPersistence(consecutive_hits=0), False
+    hits = state.consecutive_hits + 1
+    return AnomalyPersistence(consecutive_hits=hits), hits >= ANOMALY_PERSISTENCE_REQUIRED
 
 
 def normalize_for_fusion(error: float, threshold: float) -> float:
