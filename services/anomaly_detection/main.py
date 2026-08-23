@@ -30,6 +30,7 @@ db = Database(settings.postgres_dsn)
 bus = EventBus(settings.rabbitmq_url, SERVICE_NAME)
 _agent_locks = KeyedLock()
 _models: dict[str, autoencoder.Autoencoder] = {}
+_anomaly_persistence: dict[str, autoencoder.AnomalyPersistence] = {}
 
 # Federated fallback (ML doc §8/system doc §4.6): a merged model built
 # from every agent's local weights (never raw data) by federated_learning,
@@ -110,7 +111,7 @@ async def on_behavior_features(event: BehaviorFeatures) -> None:
 
         if own_trained and event.agent_id in _models:
             error = autoencoder.reconstruction_error(_models[event.agent_id], vector)
-            anomalous = autoencoder.is_anomalous(error, threshold)
+            raw_anomalous = autoencoder.is_anomalous(error, threshold)
             used_model = "own"
         elif _federated_model is not None:
             # Data-sparse agent: no local model yet, but federated_learning
@@ -119,12 +120,20 @@ async def on_behavior_features(event: BehaviorFeatures) -> None:
             # rather than reporting no signal at all.
             error = autoencoder.reconstruction_error(_federated_model, vector)
             threshold = _federated_threshold
-            anomalous = autoencoder.is_anomalous(error, threshold)
+            raw_anomalous = autoencoder.is_anomalous(error, threshold)
             used_model = "federated"
         else:
-            error, threshold, anomalous, used_model = 0.0, 0.0, False, "none"
+            error, threshold, raw_anomalous, used_model = 0.0, 0.0, False, "none"
 
         trained = used_model != "none"
+
+        # Require a SUSTAINED elevated reading before actually flagging --
+        # a 3-sigma threshold on this much calibration data still has a
+        # real single-reading false-positive rate (confirmed live).
+        persistence_state, anomalous = autoencoder.update_anomaly_persistence(
+            _anomaly_persistence.get(event.agent_id, autoencoder.AnomalyPersistence()), raw_anomalous
+        )
+        _anomaly_persistence[event.agent_id] = persistence_state
 
     await bus.publish(
         AnomalyScore(
