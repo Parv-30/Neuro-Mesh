@@ -73,17 +73,6 @@ def combined_security_risk(security_score_value: float, reconstruction_error_nor
     return max(security_score_value / SECURITY_SCORE_CAP, reconstruction_error_normalized)
 
 
-def normalize_reconstruction_error(error: float, threshold: float) -> float:
-    """Scale an autoencoder reconstruction error against this agent's own
-    fitted threshold onto ~[0,1] -- must match
-    anomaly_detection/autoencoder.py::normalize_for_fusion, kept as a
-    separate copy since services don't share code beyond neurotrust_common.
-    """
-    if threshold <= 0:
-        return 0.0
-    return min(1.0, error / threshold)
-
-
 def check_resource_spike(latest: float, prior_samples: list[float]) -> bool:
     """Sudden deviation from THIS agent's own recent baseline, not a global
     threshold (system doc §4.3) -- and 'sudden', not a sustained shift, so

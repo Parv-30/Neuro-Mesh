@@ -83,13 +83,18 @@ async def on_heartbeat(event: AgentHeartbeat) -> None:
 async def on_anomaly_score(event: AnomalyScore) -> None:
     """ML doc §6: combined_security_risk = max(rule-engine score,
     autoencoder reconstruction error) -- fold in the M3 anomaly signal.
+
+    Uses event.combined_anomaly_risk directly -- anomaly_detection already
+    folds its own Autoencoder + Isolation Forest ensemble into this single
+    normalized value via the same max() fusion operator, so this service
+    doesn't need to know that ensemble exists on the other side of the bus.
     """
     if not event.trained:
         return
     async with _agent_locks.get(event.agent_id):
         async with db.session() as session:
             state = await _get_or_create(session, event.agent_id, event.role)
-            state.anomaly_risk = rules.normalize_reconstruction_error(event.reconstruction_error, event.threshold)
+            state.anomaly_risk = event.combined_anomaly_risk
             state.updated_at = datetime.now(timezone.utc)
             await session.commit()
             await _publish_risk(state)

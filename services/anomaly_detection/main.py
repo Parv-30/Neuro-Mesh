@@ -6,7 +6,10 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from sklearn.ensemble import IsolationForest
+
 import autoencoder
+import isolation_forest
 from models import AnomalyState
 from neurotrust_common import EventBus, get_logger, get_settings
 from neurotrust_common.db import Database
@@ -30,6 +33,7 @@ db = Database(settings.postgres_dsn)
 bus = EventBus(settings.rabbitmq_url, SERVICE_NAME)
 _agent_locks = KeyedLock()
 _models: dict[str, autoencoder.Autoencoder] = {}
+_iso_models: dict[str, IsolationForest] = {}
 _anomaly_persistence: dict[str, autoencoder.AnomalyPersistence] = {}
 
 # Federated fallback (ML doc §8/system doc §4.6): a merged model built
@@ -59,6 +63,7 @@ async def _get_or_create(session, agent_id: str, role: str = "worker") -> Anomal
 def _retrain(state: AnomalyState) -> None:
     profile = autoencoder.train(state.training_buffer)
     _models[state.agent_id] = profile.model
+    _iso_models[state.agent_id] = isolation_forest.train(state.training_buffer)
     state.trained = True
     state.mean_error = profile.mean_error
     state.std_error = profile.std_error
@@ -111,19 +116,37 @@ async def on_behavior_features(event: BehaviorFeatures) -> None:
 
         if own_trained and event.agent_id in _models:
             error = autoencoder.reconstruction_error(_models[event.agent_id], vector)
-            raw_anomalous = autoencoder.is_anomalous(error, threshold)
+            ae_anomalous = autoencoder.is_anomalous(error, threshold)
+            combined_risk = autoencoder.normalize_for_fusion(error, threshold)
             used_model = "own"
+
+            if event.agent_id in _iso_models:
+                # Isolation Forest complement (Model C+): specifically
+                # strong at point anomalies, confirmed offline to be where
+                # the Autoencoder alone was weak (8% vs 100% detection on
+                # an obvious outlier). Combined via max(), the same fusion
+                # operator ML doc §6 uses for combined_security_risk.
+                iso_model = _iso_models[event.agent_id]
+                iso_anomalous = isolation_forest.is_anomalous(iso_model, vector)
+                iso_risk = isolation_forest.normalize_for_fusion(iso_model, vector)
+                raw_anomalous = ae_anomalous or iso_anomalous
+                combined_risk = max(combined_risk, iso_risk)
+            else:
+                raw_anomalous = ae_anomalous
         elif _federated_model is not None:
             # Data-sparse agent: no local model yet, but federated_learning
             # has validated a merged model from other agents' shared
             # weights (never their raw data) -- use it as a fallback
-            # rather than reporting no signal at all.
+            # rather than reporting no signal at all. Isolation Forest
+            # isn't federated (ML doc §8 only federates Model B/C's neural
+            # nets), so no ensemble is available for a fallback agent.
             error = autoencoder.reconstruction_error(_federated_model, vector)
             threshold = _federated_threshold
             raw_anomalous = autoencoder.is_anomalous(error, threshold)
+            combined_risk = autoencoder.normalize_for_fusion(error, threshold)
             used_model = "federated"
         else:
-            error, threshold, raw_anomalous, used_model = 0.0, 0.0, False, "none"
+            error, threshold, raw_anomalous, combined_risk, used_model = 0.0, 0.0, False, 0.0, "none"
 
         trained = used_model != "none"
 
@@ -141,6 +164,7 @@ async def on_behavior_features(event: BehaviorFeatures) -> None:
             role=role,
             reconstruction_error=error,
             threshold=threshold,
+            combined_anomaly_risk=combined_risk,
             is_anomalous=anomalous,
             trained=trained,
         )

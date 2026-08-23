@@ -83,14 +83,6 @@ def test_combined_security_risk_folds_in_anomaly_term():
     assert risk == 0.6
 
 
-def test_normalize_reconstruction_error_zero_threshold_is_safe():
-    assert security_rules.normalize_reconstruction_error(0.5, 0.0) == 0.0
-
-
-def test_normalize_reconstruction_error_clips_at_one():
-    assert security_rules.normalize_reconstruction_error(10.0, 1.0) == 1.0
-
-
 def test_classify_risk_bands():
     assert security_rules.classify_risk(0.9) == security_rules.RiskBand(isolate=True, watch=False)
     assert security_rules.classify_risk(0.5) == security_rules.RiskBand(isolate=False, watch=True)
