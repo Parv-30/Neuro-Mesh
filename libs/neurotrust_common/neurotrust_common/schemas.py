@@ -93,9 +93,10 @@ class AnomalyScore(BaseModel):
 
     agent_id: str
     role: Role
-    reconstruction_error: float
-    threshold: float
-    is_anomalous: bool
+    reconstruction_error: float  # Autoencoder-specific (Model C), kept for debugging/display
+    threshold: float  # Autoencoder-specific
+    combined_anomaly_risk: float  # max() of Autoencoder + Isolation Forest normalized scores, 0-1
+    is_anomalous: bool  # ensemble decision (either model), persistence-smoothed
     trained: bool
     ts: datetime = Field(default_factory=_utcnow)
 
