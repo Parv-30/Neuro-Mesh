@@ -1,0 +1,171 @@
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+import rules
+from neurotrust_common import EventBus, get_logger, get_settings
+from neurotrust_common.schemas import CollusionFlag, DecisionAction, SecurityRiskUpdate, TrustForecast, TrustScore
+
+SERVICE_NAME = "decision_engine"
+COOLDOWN_S = 60  # prevents leadership flapping / repeat redistribution spam
+ISOLATE_COOLDOWN_S = 20  # security flags act fast (doc §4.5) -- shorter, not zero, just anti-spam
+GROUP_REVIEW_COOLDOWN_S = 120  # collusion_detection already cools down per-group; this just protects per-agent spam
+
+settings = get_settings(SERVICE_NAME)
+log = get_logger(SERVICE_NAME, settings.log_level)
+bus = EventBus(settings.rabbitmq_url, SERVICE_NAME)
+
+_last_action_at: dict[tuple[str, str], float] = {}
+
+
+def _cooldown_ok(agent_id: str, action: str, cooldown_s: float = COOLDOWN_S) -> bool:
+    key = (agent_id, action)
+    now = time.monotonic()
+    last = _last_action_at.get(key)
+    if last is not None and now - last < cooldown_s:
+        return False
+    _last_action_at[key] = now
+    return True
+
+
+async def on_trust_score(event: TrustScore) -> None:
+    decision = rules.evaluate(event.role, event.trust_score)
+
+    if decision.action != "none" and not _cooldown_ok(event.agent_id, decision.action):
+        return
+
+    await bus.publish(
+        DecisionAction(
+            agent_id=event.agent_id,
+            role=event.role,
+            action=decision.action,
+            rule=decision.rule,
+            inputs={"trust_score": event.trust_score, "confidence": event.confidence},
+        )
+    )
+    if decision.action != "none":
+        log.info(
+            "decision made",
+            extra={
+                "trace": {
+                    "agent_id": event.agent_id,
+                    "action": decision.action,
+                    "rule": decision.rule,
+                    "trust_score": event.trust_score,
+                }
+            },
+        )
+
+
+async def on_security_risk(event: SecurityRiskUpdate) -> None:
+    decision = rules.evaluate_security(event.combined_risk)
+    if decision.action == "none":
+        return
+    if not _cooldown_ok(event.agent_id, decision.action, ISOLATE_COOLDOWN_S):
+        return
+
+    await bus.publish(
+        DecisionAction(
+            agent_id=event.agent_id,
+            role=event.role,
+            action=decision.action,
+            rule=decision.rule,
+            inputs={"security_score": event.security_score, "combined_risk": event.combined_risk},
+        )
+    )
+    log.info(
+        "decision made",
+        extra={
+            "trace": {
+                "agent_id": event.agent_id,
+                "action": decision.action,
+                "rule": decision.rule,
+                "combined_risk": event.combined_risk,
+            }
+        },
+    )
+
+
+async def on_trust_forecast(event: TrustForecast) -> None:
+    if not event.trained:
+        return
+    confidence = 1.0 / max(event.predicted_std, 1e-3)
+    decision = rules.evaluate_forecast(event.role, event.predicted_mean, confidence)
+    if decision.action == "none":
+        return
+    if not _cooldown_ok(event.agent_id, decision.action):
+        return
+
+    await bus.publish(
+        DecisionAction(
+            agent_id=event.agent_id,
+            role=event.role,
+            action=decision.action,
+            rule=decision.rule,
+            inputs={"predicted_mean": event.predicted_mean, "predicted_std": event.predicted_std},
+        )
+    )
+    log.info(
+        "decision made",
+        extra={
+            "trace": {
+                "agent_id": event.agent_id,
+                "action": decision.action,
+                "rule": decision.rule,
+                "predicted_mean": event.predicted_mean,
+            }
+        },
+    )
+
+
+async def on_collusion_flag(event: CollusionFlag) -> None:
+    """system doc §4.7: collusion_flag == True -> route to human review.
+    NEVER auto-isolate on collusion alone -- highest false-positive risk
+    rule in the system (ML doc §7), so this always resolves to
+    'flag_for_review', never 'isolate', regardless of severity.
+    """
+    rule = f"collusion group persisted >= {event.windows_persisted} windows, severity={event.group_severity:.2f}"
+    for agent_id in event.group:
+        if not _cooldown_ok(agent_id, "flag_for_review", GROUP_REVIEW_COOLDOWN_S):
+            continue
+        await bus.publish(
+            DecisionAction(
+                agent_id=agent_id,
+                role=event.roles.get(agent_id, "worker"),
+                action="flag_for_review",
+                rule=rule,
+                inputs={"group": event.group, "group_severity": event.group_severity, "windows_persisted": event.windows_persisted},
+            )
+        )
+    log.warning(
+        "decision made",
+        extra={
+            "trace": {
+                "action": "flag_for_review",
+                "group": event.group,
+                "rule": rule,
+                "group_severity": event.group_severity,
+            }
+        },
+    )
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await bus.connect()
+    await bus.subscribe(["trust.score"], TrustScore, on_trust_score)
+    await bus.subscribe(["security.risk_update"], SecurityRiskUpdate, on_security_risk)
+    await bus.subscribe(["trust.forecast"], TrustForecast, on_trust_forecast)
+    await bus.subscribe(["collusion.flag"], CollusionFlag, on_collusion_flag)
+    log.info("decision_engine started")
+    yield
+    await bus.close()
+
+
+app = FastAPI(title="Autonomous Decision Engine", lifespan=lifespan)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
