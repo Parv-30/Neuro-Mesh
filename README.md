@@ -2,9 +2,9 @@
 
 A self-evolving Cognitive Digital Twin framework for predictive trust and
 autonomous collaboration in hierarchical multi-agent systems — built as
-14 real microservices connected over an async event bus, driven by a
+15 real microservices connected over an async event bus, driven by a
 Mesa-based multi-agent simulation with genuine fault injection (single-agent
-faults *and* coordinated collusion).
+faults *and* coordinated collusion), and a live dashboard over all of it.
 
 For the full system design, event flow, ML model details, and the design
 decisions (and dead ends) behind them, see **[ARCHITECTURE.md](ARCHITECTURE.md)**.
@@ -35,15 +35,20 @@ docker compose up --build -d
 ```
 
 This starts RabbitMQ (management UI at http://localhost:15672, guest/guest),
-PostgreSQL, and all 14 application services. The Mesa simulation registers
+PostgreSQL, and all 15 application services. The Mesa simulation registers
 1 leader + 5 workers and heartbeats every 5 seconds. By default:
 - `agent-worker-0` goes faulty after a 60s warm-up (real failures, security
   flags, and occasional silence)
 - `agent-worker-2` and `agent-worker-3` start colluding after the same delay
   (synchronized comms bursts, correlated outcomes)
 
-Give it a few minutes to train its ML models on real behavioral history,
-then watch it work:
+Open **http://localhost:8000** for the live dashboard — every agent's
+trust/risk/forecast at a glance, collusion signals, federated learning
+status, and a recent-decisions feed, all in one place. Give it a few
+minutes to train its ML models on real behavioral history before it gets
+interesting.
+
+Or hit the APIs directly:
 
 ```bash
 # Bayesian trust score decaying for the faulty agent, with a plain-English explanation
@@ -73,6 +78,7 @@ the Postgres volume for a truly clean slate on the next run).
 
 | Service | Port | Responsibility |
 |---|---|---|
+| `dashboard` | 8000 | Live UI — aggregates every service below into one page |
 | `agent_registry` | 8001 | Agent registration, heartbeats, role/status, missed-heartbeat monitor |
 | `cdt_service` | 8002 | Cognitive Digital Twin — state mirror, short/long-term memory per agent |
 | `behavior_analysis` | 8003 | 7-dim behavioral feature vector, per-agent z-score normalization |
