@@ -10,6 +10,7 @@ from fastapi import FastAPI
 import signals
 from neurotrust_common import EventBus, get_logger, get_settings
 from neurotrust_common.schemas import (
+    AgentHeartbeat,
     AgentMetricsSample,
     AgentTaskOutcome,
     AnomalyScore,
@@ -39,6 +40,7 @@ _history: dict[str, deque] = {}
 _latest_anomaly: dict[str, float] = {}
 _latest_features: dict[str, dict] = {}
 _latest_role: dict[str, str] = {}
+_latest_task: dict[str, str | None] = {}
 _comms_since_snapshot: dict[str, int] = {}
 _latest_outcome: dict[str, float] = {}
 _pair_trackers: dict[tuple[str, str], signals.PairTracker] = {}
@@ -48,6 +50,11 @@ _pending_reviews: deque = deque(maxlen=PENDING_REVIEWS_CAP)
 
 def _pair_key(a: str, b: str) -> tuple[str, str]:
     return tuple(sorted((a, b)))
+
+
+async def on_heartbeat(event: AgentHeartbeat) -> None:
+    _latest_role[event.agent_id] = event.role
+    _latest_task[event.agent_id] = event.current_task
 
 
 async def on_anomaly_score(event: AnomalyScore) -> None:
@@ -80,6 +87,8 @@ async def _snapshot_tick() -> None:
                 feature_vector=_latest_features.get(agent_id, {}),
                 comms_count=_comms_since_snapshot.pop(agent_id, 0),
                 outcome_success=_latest_outcome.get(agent_id, 0.5),
+                role=_latest_role.get(agent_id),
+                current_task=_latest_task.get(agent_id),
             )
             _history.setdefault(agent_id, deque(maxlen=HISTORY_CAP)).append(sample)
 
@@ -152,6 +161,7 @@ async def _analysis_tick() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await bus.connect()
+    await bus.subscribe(["agent.heartbeat"], AgentHeartbeat, on_heartbeat)
     await bus.subscribe(["anomaly.score"], AnomalyScore, on_anomaly_score)
     await bus.subscribe(["behavior.features"], BehaviorFeatures, on_behavior_features)
     await bus.subscribe(["agent.metrics_sample"], AgentMetricsSample, on_metrics_sample)

@@ -24,6 +24,12 @@ class AgentHeartbeat(BaseModel):
     role: Role
     capabilities: list[str] = Field(default_factory=list)
     current_task: str | None = None
+    # Optional -- absent for agents/sims that don't produce them yet. Feed
+    # security_monitoring's replay_attack/spoofed_identity/impossible_transition
+    # rules (ML doc §6) when present.
+    sender_id: str | None = None
+    message_hash: str | None = None
+    task_state: Literal["assigned", "in_progress", "complete", "failed"] | None = None
     ts: datetime = Field(default_factory=_utcnow)
 
 
@@ -40,6 +46,10 @@ class AgentTaskOutcome(BaseModel):
 
     agent_id: str
     outcome: Literal["success", "failed_critical", "security_flagged", "missed_heartbeat"]
+    # Optional -- lets security_monitoring's task_contradiction rule
+    # correlate a later contradicting outcome to an earlier "success" on
+    # the same task (ML doc §6).
+    task_id: str | None = None
     ts: datetime = Field(default_factory=_utcnow)
 
 
@@ -156,4 +166,55 @@ class CollusionFlag(BaseModel):
     group_severity: float
     pair_scores: dict[str, CollusionSignalScores]  # "agent_a|agent_b" -> per-signal scores
     windows_persisted: int
+    ts: datetime = Field(default_factory=_utcnow)
+
+
+class FinalRiskSignal(BaseModel):
+    """ML doc §5 fusion layer -- one object combining the outputs of Models
+    A/B/C plus the routing decision, for the XAI dashboard and for anything
+    that wants a single per-agent risk view instead of subscribing to three
+    separate topics.
+    """
+
+    routing_key: ClassVar[str] = "risk.final_signal"
+
+    agent_id: str
+    role: Role
+    trust_now: float | None = None
+    trust_confidence: float | None = None
+    trust_trend: float | None = None
+    trend_confidence: float | None = None
+    is_anomalous: bool = False
+    top_factors: list[TrustEvidenceEvent] = Field(default_factory=list)
+    route: Literal["security", "decision", "log"] = "log"
+    ts: datetime = Field(default_factory=_utcnow)
+
+
+class AgentRoleChangeRequested(BaseModel):
+    routing_key: ClassVar[str] = "agent.role_change_requested"
+
+    agent_id: str
+    role: Role
+    ts: datetime = Field(default_factory=_utcnow)
+
+
+class AgentTaskChangeRequested(BaseModel):
+    routing_key: ClassVar[str] = "agent.task_change_requested"
+
+    agent_id: str
+    current_task: str | None
+    ts: datetime = Field(default_factory=_utcnow)
+
+
+class AgentIsolationRequested(BaseModel):
+    routing_key: ClassVar[str] = "agent.isolation_requested"
+
+    agent_id: str
+    ts: datetime = Field(default_factory=_utcnow)
+
+
+class AgentReinstateRequested(BaseModel):
+    routing_key: ClassVar[str] = "agent.reinstate_requested"
+
+    agent_id: str
     ts: datetime = Field(default_factory=_utcnow)

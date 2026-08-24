@@ -186,6 +186,8 @@ services:
     restart: on-failure:5
     environment:
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+    ports:
+      - "8012:8000"
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -243,6 +245,17 @@ services:
     restart: on-failure:5
     ports:
       - "8000:8000"
+    depends_on:
+      agent_registry:
+        condition: service_started
+
+  api_gateway:
+    build:
+      context: .
+      dockerfile: services/api_gateway/Dockerfile
+    restart: on-failure:5
+    ports:
+      - "8011:8000"
     depends_on:
       agent_registry:
         condition: service_started

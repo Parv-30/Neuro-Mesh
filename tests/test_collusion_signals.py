@@ -204,3 +204,41 @@ def test_connected_components_empty_input():
 
 def test_connected_components_single_pair():
     assert signals.connected_components([("x", "y")]) == [["x", "y"]]
+
+
+def test_expected_correlation_same_task_beats_same_role():
+    assert signals.expected_correlation("worker", "worker", "task-1", "task-1") == signals.SAME_TASK_BASELINE
+
+
+def test_expected_correlation_same_role_different_task():
+    assert signals.expected_correlation("worker", "worker", "task-1", "task-2") == signals.SAME_ROLE_BASELINE
+
+
+def test_expected_correlation_unrelated_agents_is_zero():
+    assert signals.expected_correlation("worker", "leader", "task-1", "task-2") == 0.0
+    assert signals.expected_correlation(None, None, None, None) == 0.0
+
+
+def test_excess_subtracts_expected_baseline():
+    assert abs(signals._excess(0.5, expected=0.2) - 0.3) < 1e-9
+    assert signals._excess(0.1, expected=0.2) == 0.0
+
+
+def test_compute_pair_signals_uses_role_baseline_for_same_role_agents():
+    """Two independent agents sharing a role/task get a nonzero expected
+    baseline subtracted, so their excess correlation should be <= what it
+    would be with no baseline (expected=0) -- confirms the pair's role is
+    actually threaded through into the excess calculation.
+    """
+    hist_a = _independent_history(40, seed=10)
+    hist_b = _independent_history(40, seed=11)
+    for s in hist_a + hist_b:
+        s.role = "worker"
+    scores_with_baseline = signals.compute_pair_signals(hist_a, hist_b)
+
+    for s in hist_a + hist_b:
+        s.role = None
+    scores_without_baseline = signals.compute_pair_signals(hist_a, hist_b)
+
+    assert scores_with_baseline is not None and scores_without_baseline is not None
+    assert scores_with_baseline.timing_correlation <= scores_without_baseline.timing_correlation

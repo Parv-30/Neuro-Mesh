@@ -125,3 +125,17 @@ def predict(model: GRUForecaster, window: list[list[float]]) -> Prediction:
 
 def trend_confidence(std: float) -> float:
     return 1.0 / max(std, MIN_STD)
+
+
+def state_dict_to_json(model: GRUForecaster) -> dict:
+    """Weight-only export for federated_learning (ML doc §8) -- only model
+    parameters cross the wire, never an agent's raw behavioral samples
+    (system doc §4.6).
+    """
+    return {name: tensor.detach().tolist() for name, tensor in model.state_dict().items()}
+
+
+def state_dict_from_json(data: dict) -> GRUForecaster:
+    model = GRUForecaster()
+    model.load_state_dict({name: torch.tensor(values, dtype=torch.float32) for name, values in data.items()})
+    return model

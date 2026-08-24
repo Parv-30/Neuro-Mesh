@@ -31,6 +31,7 @@ SERVICE_URLS = {
     "trust_forecast": "http://trust_forecast:8000",
     "collusion_detection": "http://collusion_detection:8000",
     "federated_learning": "http://federated_learning:8000",
+    "agent_isolation": "http://agent_isolation:8000",
 }
 
 settings = get_settings(SERVICE_NAME)
@@ -49,7 +50,7 @@ async def _get(client: httpx.AsyncClient, url: str) -> dict | list | None:
         return None
 
 
-async def _agent_detail(client: httpx.AsyncClient, agent: dict) -> dict:
+async def _agent_detail(client: httpx.AsyncClient, agent: dict, recovery_map: dict) -> dict:
     agent_id = agent["agent_id"]
     trust, forecast, anomaly, security, features, twin = await asyncio.gather(
         _get(client, f"{SERVICE_URLS['trust_prediction']}/trust/{agent_id}"),
@@ -67,6 +68,9 @@ async def _agent_detail(client: httpx.AsyncClient, agent: dict) -> dict:
         "security": security,
         "features": features,
         "twin": twin,
+        # Recovery/ETA info (system doc §4.10) -- only present for
+        # currently-isolated agents; None otherwise.
+        "recovery": recovery_map.get(agent_id),
     }
 
 
@@ -98,15 +102,17 @@ app = FastAPI(title="NeuroTrust Mesh Dashboard", lifespan=lifespan)
 @app.get("/api/overview")
 async def overview():
     async with httpx.AsyncClient(timeout=8) as client:
-        agents_raw, pairs, reviews, federated, decisions = await asyncio.gather(
+        agents_raw, pairs, reviews, federated, decisions, isolated = await asyncio.gather(
             _get(client, f"{SERVICE_URLS['agent_registry']}/agents"),
             _get(client, f"{SERVICE_URLS['collusion_detection']}/pairs"),
             _get(client, f"{SERVICE_URLS['collusion_detection']}/reviews"),
             _get(client, f"{SERVICE_URLS['federated_learning']}/status"),
             _get(client, f"{SERVICE_URLS['decision_engine']}/recent_decisions?limit=30"),
+            _get(client, f"{SERVICE_URLS['agent_isolation']}/isolated"),
         )
         agents_raw = agents_raw or []
-        agents = await asyncio.gather(*(_agent_detail(client, a) for a in agents_raw))
+        recovery_map = {r["agent_id"]: r for r in (isolated or [])}
+        agents = await asyncio.gather(*(_agent_detail(client, a, recovery_map) for a in agents_raw))
         agents = sorted(agents, key=lambda a: a["agent_id"])
 
     return JSONResponse(

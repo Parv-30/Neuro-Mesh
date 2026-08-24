@@ -9,9 +9,12 @@ Core reframe (ML doc §7): collusion_signal = observed_correlation -
 expected_correlation, where expected_correlation comes from the task
 graph/hierarchy. This system doesn't model an explicit task graph (mesa_sim
 runs a flat leader+workers structure with no inter-agent task
-dependencies) -- so expected_correlation is fixed at 0 for every pair, the
-most conservative choice available without inventing a fake task graph.
-That makes collusion_signal == observed_correlation directly.
+dependencies) -- so expected_correlation is a lightweight baseline off the
+data agent_registry/heartbeats already carry (same current_task ->
+SAME_TASK_BASELINE, same role -> SAME_ROLE_BASELINE, else 0), not raw
+correlation. Two agents legitimately collaborating on the same task are
+expected to correlate somewhat; only correlation IN EXCESS of that baseline
+is suspicious.
 """
 import math
 from dataclasses import dataclass, field
@@ -53,13 +56,27 @@ SIGNAL_WEIGHTS = {
 
 PERSISTENCE_WINDOWS = 3  # ML doc §7: "Require persistence across >=3 consecutive windows"
 
+# expected_correlation baseline (ML doc §7) -- agents that share structure
+# (same task, same role) are expected to correlate somewhat even when
+# innocent, so only correlation beyond this baseline counts as excess.
+SAME_TASK_BASELINE = 0.2
+SAME_ROLE_BASELINE = 0.1
 
-def _excess(value: float) -> float:
-    """collusion_signal = observed - expected, with expected fixed at 0
-    (see module docstring) -- only positive correlation is suspicious;
-    anti-correlated behavior is not collusion.
+
+def expected_correlation(role_a: str | None, role_b: str | None, task_a: str | None, task_b: str | None) -> float:
+    if task_a is not None and task_a == task_b:
+        return SAME_TASK_BASELINE
+    if role_a is not None and role_a == role_b:
+        return SAME_ROLE_BASELINE
+    return 0.0
+
+
+def _excess(value: float, expected: float = 0.0) -> float:
+    """collusion_signal = observed - expected (ML doc §7) -- only positive
+    correlation beyond the expected baseline is suspicious; anti-correlated
+    or merely-as-expected behavior is not collusion.
     """
-    return max(0.0, value)
+    return max(0.0, value - expected)
 
 
 def pearson_correlation(xs: list[float], ys: list[float]) -> float:
@@ -94,6 +111,8 @@ class AgentSample:
     feature_vector: dict  # BehaviorFeatures-shaped dict, may have None trust fields
     comms_count: int
     outcome_success: float  # 1.0 success, 0.0 failure, 0.5 unknown/no data this tick
+    role: str | None = None  # for expected_correlation's same-role baseline
+    current_task: str | None = None  # for expected_correlation's same-task baseline
 
 
 @dataclass
@@ -141,9 +160,12 @@ def compute_pair_signals(history_a: list[AgentSample], history_b: list[AgentSamp
         return None
     a, b = history_a[-n:], history_b[-n:]
 
-    timing = _excess(pearson_correlation([s.anomaly_error for s in a], [s.anomaly_error for s in b]))
-    comms = _excess(pearson_correlation([float(s.comms_count) for s in a], [float(s.comms_count) for s in b]))
-    outcome = _excess(pearson_correlation([s.outcome_success for s in a], [s.outcome_success for s in b]))
+    latest_a, latest_b = a[-1], b[-1]
+    expected = expected_correlation(latest_a.role, latest_b.role, latest_a.current_task, latest_b.current_task)
+
+    timing = _excess(pearson_correlation([s.anomaly_error for s in a], [s.anomaly_error for s in b]), expected)
+    comms = _excess(pearson_correlation([float(s.comms_count) for s in a], [float(s.comms_count) for s in b]), expected)
+    outcome = _excess(pearson_correlation([s.outcome_success for s in a], [s.outcome_success for s in b]), expected)
 
     # behavior similarity: average cosine similarity of deviation vectors
     # across the overlap window, not just the latest sample -- one
@@ -152,7 +174,7 @@ def compute_pair_signals(history_a: list[AgentSample], history_b: list[AgentSamp
         cosine_similarity(_feature_deviation_vector(sa.feature_vector), _feature_deviation_vector(sb.feature_vector))
         for sa, sb in zip(a, b)
     ]
-    behavior = _excess(sum(similarities) / len(similarities))
+    behavior = _excess(sum(similarities) / len(similarities), expected)
 
     return CollusionScores(
         timing_correlation=timing, behavior_similarity=behavior, comms_anomaly=comms, outcome_corroboration=outcome

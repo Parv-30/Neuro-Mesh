@@ -23,4 +23,7 @@ class SecurityState(Base):
     resource_samples: Mapped[list] = mapped_column(JSON, default=list)
     comms_samples: Mapped[list] = mapped_column(JSON, default=list)  # [{ts, count}]
     anomaly_risk: Mapped[float] = mapped_column(Float, default=0.0)  # normalized reconstruction error, from M3
+    message_hashes: Mapped[dict] = mapped_column(JSON, default=dict)  # message_hash -> last-seen ISO ts (replay_attack)
+    last_task_state: Mapped[str | None] = mapped_column(String, nullable=True)  # impossible_transition
+    task_outcomes: Mapped[dict] = mapped_column(JSON, default=dict)  # task_id -> last outcome (task_contradiction)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

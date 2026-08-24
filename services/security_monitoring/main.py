@@ -35,7 +35,15 @@ async def _get_or_create(session, agent_id: str, role: str = "worker") -> Securi
     state = await session.get(SecurityState, agent_id)
     if state is None:
         state = SecurityState(
-            agent_id=agent_id, role=role, events=[], resource_samples=[], comms_samples=[], anomaly_risk=0.0
+            agent_id=agent_id,
+            role=role,
+            events=[],
+            resource_samples=[],
+            comms_samples=[],
+            anomaly_risk=0.0,
+            message_hashes={},
+            last_task_state=None,
+            task_outcomes={},
         )
         session.add(state)
         try:
@@ -73,11 +81,40 @@ async def _publish_risk(state: SecurityState) -> None:
 
 
 async def on_heartbeat(event: AgentHeartbeat) -> None:
+    now = datetime.now(timezone.utc)
     async with _agent_locks.get(event.agent_id):
         async with db.session() as session:
             state = await _get_or_create(session, event.agent_id, event.role)
             state.role = event.role
+
+            hashes = dict(state.message_hashes)
+            replay = rules.check_replay_attack(
+                event.message_hash, datetime.fromisoformat(hashes[event.message_hash]) if event.message_hash in hashes else None, now
+            )
+            if event.message_hash is not None:
+                hashes[event.message_hash] = now.isoformat()
+                state.message_hashes = hashes
+
+            spoofed = rules.check_spoofed_identity(event.agent_id, event.sender_id)
+
+            impossible = rules.check_impossible_transition(state.last_task_state, event.task_state)
+            if event.task_state is not None:
+                state.last_task_state = event.task_state
+
+            if replay:
+                _record_hit(state, "replay_attack", now)
+            if spoofed:
+                _record_hit(state, "spoofed_identity", now)
+            if impossible:
+                _record_hit(state, "impossible_transition", now)
+
+            state.updated_at = now
             await session.commit()
+            if replay or spoofed or impossible:
+                await _publish_risk(state)
+    for hit, rule_type in ((replay, "replay_attack"), (spoofed, "spoofed_identity"), (impossible, "impossible_transition")):
+        if hit:
+            log.info("security rule hit", extra={"trace": {"agent_id": event.agent_id, "rule": rule_type}})
 
 
 async def on_anomaly_score(event: AnomalyScore) -> None:
@@ -113,17 +150,32 @@ async def on_missed_heartbeat(event: AgentMissedHeartbeat) -> None:
 
 
 async def on_task_outcome(event: AgentTaskOutcome) -> None:
-    if event.outcome != "security_flagged":
-        return
     now = datetime.now(timezone.utc)
     async with _agent_locks.get(event.agent_id):
         async with db.session() as session:
             state = await _get_or_create(session, event.agent_id)
-            _record_hit(state, "security_flagged_outcome", now)
+
+            outcomes = dict(state.task_outcomes)
+            contradiction = False
+            if event.task_id is not None:
+                contradiction = rules.check_task_contradiction(outcomes.get(event.task_id), event.outcome)
+                outcomes[event.task_id] = event.outcome
+                state.task_outcomes = outcomes
+
+            flagged = event.outcome == "security_flagged"
+            if flagged:
+                _record_hit(state, "security_flagged_outcome", now)
+            if contradiction:
+                _record_hit(state, "task_contradiction", now)
+
             state.updated_at = now
             await session.commit()
-            await _publish_risk(state)
-    log.info("security rule hit", extra={"trace": {"agent_id": event.agent_id, "rule": "security_flagged_outcome"}})
+            if flagged or contradiction:
+                await _publish_risk(state)
+    if flagged:
+        log.info("security rule hit", extra={"trace": {"agent_id": event.agent_id, "rule": "security_flagged_outcome"}})
+    if contradiction:
+        log.info("security rule hit", extra={"trace": {"agent_id": event.agent_id, "rule": "task_contradiction"}})
 
 
 async def on_metrics_sample(event: AgentMetricsSample) -> None:

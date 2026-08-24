@@ -4,7 +4,7 @@ import httpx
 from fastapi import FastAPI
 
 from neurotrust_common import EventBus, get_logger, get_settings
-from neurotrust_common.schemas import DecisionAction
+from neurotrust_common.schemas import AgentRoleChangeRequested, DecisionAction
 
 SERVICE_NAME = "leader_reassignment"
 AGENT_REGISTRY_URL = "http://agent_registry:8000"
@@ -44,8 +44,11 @@ async def on_decision(event: DecisionAction) -> None:
             log.warning("no candidate available for leader reassignment", extra={"trace": {"agent_id": event.agent_id}})
             return
 
-        await client.patch(f"{AGENT_REGISTRY_URL}/agents/{event.agent_id}/role", json={"role": "worker"})
-        await client.patch(f"{AGENT_REGISTRY_URL}/agents/{promoted}/role", json={"role": "leader"})
+    # Role change is a write/trigger, not a query -- flows through the
+    # event bus (system doc §2/§12) rather than a direct PATCH; the
+    # candidate lookups above stay REST since they're read-only queries.
+    await bus.publish(AgentRoleChangeRequested(agent_id=event.agent_id, role="worker"))
+    await bus.publish(AgentRoleChangeRequested(agent_id=promoted, role="leader"))
 
     log.info(
         "leader reassigned",

@@ -7,7 +7,15 @@ from fastapi import FastAPI
 
 import rules
 from neurotrust_common import EventBus, get_logger, get_settings
-from neurotrust_common.schemas import CollusionFlag, DecisionAction, SecurityRiskUpdate, TrustForecast, TrustScore
+from neurotrust_common import fusion
+from neurotrust_common.schemas import (
+    AnomalyScore,
+    CollusionFlag,
+    DecisionAction,
+    SecurityRiskUpdate,
+    TrustForecast,
+    TrustScore,
+)
 
 SERVICE_NAME = "decision_engine"
 COOLDOWN_S = 60  # prevents leadership flapping / repeat redistribution spam
@@ -21,6 +29,22 @@ bus = EventBus(settings.rabbitmq_url, SERVICE_NAME)
 
 _last_action_at: dict[tuple[str, str], float] = {}
 _recent_decisions: deque = deque(maxlen=RECENT_DECISIONS_CAP)
+
+# Latest per-agent inputs for the fusion layer (ML doc §5) -- decision_engine
+# already subscribes to trust/forecast; anomaly is added alongside these
+# purely to feed the combined signal below, independent of the existing
+# per-event decision rules.
+_latest_trust: dict[str, TrustScore] = {}
+_latest_forecast: dict[str, TrustForecast] = {}
+_latest_anomaly: dict[str, AnomalyScore] = {}
+
+
+async def _publish_fusion_signal(agent_id: str) -> None:
+    signal = fusion.compute_final_risk_signal(
+        _latest_trust.get(agent_id), _latest_forecast.get(agent_id), _latest_anomaly.get(agent_id)
+    )
+    if signal is not None:
+        await bus.publish(signal)
 
 
 def _cooldown_ok(agent_id: str, action: str, cooldown_s: float = COOLDOWN_S) -> bool:
@@ -51,6 +75,9 @@ async def _publish_decision(agent_id: str, role: str, action: str, rule: str, in
 
 
 async def on_trust_score(event: TrustScore) -> None:
+    _latest_trust[event.agent_id] = event
+    await _publish_fusion_signal(event.agent_id)
+
     decision = rules.evaluate(event.role, event.trust_score)
 
     if decision.action != "none" and not _cooldown_ok(event.agent_id, decision.action):
@@ -104,7 +131,16 @@ async def on_security_risk(event: SecurityRiskUpdate) -> None:
     )
 
 
+async def on_anomaly_score(event: AnomalyScore) -> None:
+    _latest_anomaly[event.agent_id] = event
+    await _publish_fusion_signal(event.agent_id)
+
+
 async def on_trust_forecast(event: TrustForecast) -> None:
+    _latest_forecast[event.agent_id] = event
+    if event.trained:
+        await _publish_fusion_signal(event.agent_id)
+
     if not event.trained:
         return
     confidence = 1.0 / max(event.predicted_std, 1e-3)
@@ -170,6 +206,7 @@ async def lifespan(_: FastAPI):
     await bus.subscribe(["trust.score"], TrustScore, on_trust_score)
     await bus.subscribe(["security.risk_update"], SecurityRiskUpdate, on_security_risk)
     await bus.subscribe(["trust.forecast"], TrustForecast, on_trust_forecast)
+    await bus.subscribe(["anomaly.score"], AnomalyScore, on_anomaly_score)
     await bus.subscribe(["collusion.flag"], CollusionFlag, on_collusion_flag)
     log.info("decision_engine started")
     yield

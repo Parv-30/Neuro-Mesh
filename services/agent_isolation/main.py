@@ -8,7 +8,7 @@ from fastapi import FastAPI
 import recovery
 from neurotrust_common import EventBus, get_logger, get_settings
 from neurotrust_common.locks import KeyedLock
-from neurotrust_common.schemas import DecisionAction, SecurityRiskUpdate
+from neurotrust_common.schemas import AgentIsolationRequested, AgentReinstateRequested, DecisionAction, SecurityRiskUpdate
 
 SERVICE_NAME = "agent_isolation"
 AGENT_REGISTRY_URL = "http://agent_registry:8000"
@@ -21,6 +21,12 @@ bus = EventBus(settings.rabbitmq_url, SERVICE_NAME)
 # decision_engine's cooldown dict. Seeded from the registry on startup so
 # a service restart doesn't lose track of who's isolated.
 _isolated: dict[str, recovery.RecoveryState] = {}
+# When each agent's isolation started -- separate from RecoveryState (which
+# only tracks the low-risk clock) so /isolated can show "isolated since" and
+# an ETA together. On a restart-seeded agent the exact original isolation
+# time is unknown, so it's set to "now" (best-effort, matches the same
+# tradeoff _seed_isolated_agents already accepts for RecoveryState).
+_isolated_since: dict[str, datetime] = {}
 _agent_locks = KeyedLock()
 
 
@@ -28,17 +34,23 @@ async def on_decision(event: DecisionAction) -> None:
     if event.action != "isolate":
         return
 
-    async with httpx.AsyncClient(timeout=10) as client:
-        resp = await client.patch(f"{AGENT_REGISTRY_URL}/agents/{event.agent_id}/isolate")
-        if resp.status_code != 200:
-            log.warning(
-                "isolate call failed",
-                extra={"trace": {"agent_id": event.agent_id, "status_code": resp.status_code}},
-            )
-            return
+    # Isolation is a write/trigger, not a query -- flows through the event
+    # bus (system doc §2/§12) instead of a synchronous PATCH. This trades
+    # the old immediate failure check for eventual consistency: if
+    # agent_registry is briefly unreachable the event still lands once it
+    # recovers (durable queue), whereas the old PATCH would just drop the
+    # isolation on a transient failure.
+    await bus.publish(AgentIsolationRequested(agent_id=event.agent_id))
 
     async with _agent_locks.get(event.agent_id):
+        # decision_engine re-fires "isolate" every ISOLATE_COOLDOWN_S while
+        # risk stays high (not just once) -- resetting the recovery clock
+        # each time is correct (risk is still bad), but isolated_since must
+        # NOT reset on a repeat, or the dashboard's "isolated since" would
+        # keep jumping to "just now" for an agent that's been isolated for
+        # a while.
         _isolated[event.agent_id] = recovery.RecoveryState()
+        _isolated_since.setdefault(event.agent_id, datetime.now(timezone.utc))
     log.info(
         "agent isolated",
         extra={"trace": {"agent_id": event.agent_id, "rule": event.rule, "inputs": event.inputs}},
@@ -87,16 +99,10 @@ async def on_security_risk(event: SecurityRiskUpdate) -> None:
             _isolated[event.agent_id] = state
             return
 
-        async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.patch(f"{AGENT_REGISTRY_URL}/agents/{event.agent_id}/reinstate")
-            if resp.status_code != 200:
-                log.warning(
-                    "reinstate call failed",
-                    extra={"trace": {"agent_id": event.agent_id, "status_code": resp.status_code}},
-                )
-                return
-
+        # Same write-via-event shift as on_decision above.
+        await bus.publish(AgentReinstateRequested(agent_id=event.agent_id))
         del _isolated[event.agent_id]
+        _isolated_since.pop(event.agent_id, None)
 
     log.info(
         "agent reinstated",
@@ -114,8 +120,10 @@ async def _seed_isolated_agents() -> None:
             try:
                 resp = await client.get(f"{AGENT_REGISTRY_URL}/agents", params={"status": "isolated"})
                 if resp.status_code == 200:
+                    now = datetime.now(timezone.utc)
                     for agent in resp.json():
                         _isolated[agent["agent_id"]] = recovery.RecoveryState()
+                        _isolated_since[agent["agent_id"]] = now
                     return
             except httpx.HTTPError:
                 pass
@@ -134,6 +142,34 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Agent Isolation Service", lifespan=lifespan)
+
+
+@app.get("/isolated")
+async def list_isolated():
+    """Per-agent recovery status for the dashboard (system doc §4.10's
+    'recovery tracking') -- without this there was no way to see WHEN an
+    isolated agent might come back, only that it's isolated. `eta_seconds`
+    is null until the agent's risk has dropped below
+    recovery.RECOVERY_RISK_THRESHOLD at least once (the recovery clock
+    hasn't started yet, so there's nothing to count down from).
+    """
+    now = datetime.now(timezone.utc)
+    result = []
+    for agent_id, state in _isolated.items():
+        eta_seconds = None
+        if state.low_risk_since is not None:
+            elapsed = (now - state.low_risk_since).total_seconds()
+            eta_seconds = max(0.0, recovery.RECOVERY_DURATION_S - elapsed)
+        isolated_since = _isolated_since.get(agent_id)
+        result.append(
+            {
+                "agent_id": agent_id,
+                "isolated_since": isolated_since.isoformat() if isolated_since else None,
+                "risk_improving": state.low_risk_since is not None,
+                "eta_seconds": eta_seconds,
+            }
+        )
+    return result
 
 
 @app.get("/health")

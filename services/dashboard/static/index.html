@@ -313,6 +313,19 @@ function forecastTrend(agent) {
   return `<span class="forecast-trend down">↓ ${fmtPct(f.predicted_mean)} falling</span>`;
 }
 
+function renderRecovery(agent) {
+  if (agent.status !== "isolated") return "";
+  const r = agent.recovery;
+  if (!r) {
+    return `<div class="meta-row"><span style="color:var(--text-faint)">recovery status unknown</span></div>`;
+  }
+  if (!r.risk_improving) {
+    return `<div class="meta-row"><span style="color:var(--red)">risk still elevated — no ETA yet</span></div>`;
+  }
+  const eta = Math.max(0, Math.round(r.eta_seconds));
+  return `<div class="meta-row"><span style="color:var(--green)">risk improving — reinstating in ~${eta}s</span></div>`;
+}
+
 function renderAgentCard(agent) {
   const trust = agent.trust;
   const sec = agent.security;
@@ -350,18 +363,32 @@ function renderAgentCard(agent) {
         <span>missed <span class="v">${agent.missed_beats}</span></span>
       </div>
 
+      ${renderRecovery(agent)}
+
       ${trust && trust.explanation ? `<div class="explanation">${esc(trust.explanation)}</div>` : ""}
+    </div>
+  `;
+}
+
+function renderReviewCard(review) {
+  return `
+    <div class="pair-card persisted">
+      <div class="pair-title">${review.group.map(esc).join(" ↔ ")}</div>
+      <div style="color:var(--amber)">flagged for human review · persisted ${review.windows_persisted} windows · severity ${fmtNum(review.group_severity, 2)}</div>
+      <div style="color:var(--text-faint); font-size:11px; margin-top:4px;">never auto-isolated on collusion alone — routed to Control Center</div>
     </div>
   `;
 }
 
 function renderCollusion(collusion) {
   const persistedPairs = (collusion.pairs || []).filter(p => p.consecutive_hits > 0 || p.persisted);
-  if (persistedPairs.length === 0 && (collusion.pending_reviews || []).length === 0) {
+  const reviews = collusion.pending_reviews || [];
+  if (persistedPairs.length === 0 && reviews.length === 0) {
     document.getElementById("collusion-panel").innerHTML = `<div class="empty-state">No elevated pairs right now.</div>`;
     return;
   }
-  const cards = persistedPairs.map(p => {
+  const reviewCards = reviews.slice().reverse().map(renderReviewCard).join("");
+  const pairCards = persistedPairs.map(p => {
     const scores = p.scores || {};
     const tags = Object.entries(scores).map(([k, v]) => {
       const elevated = v > 0.5;
@@ -375,7 +402,21 @@ function renderCollusion(collusion) {
       </div>
     `;
   }).join("");
-  document.getElementById("collusion-panel").innerHTML = `<div class="collusion-grid">${cards}</div>`;
+  const reviewSection = reviewCards
+    ? `<div style="color:var(--text-faint); font-size:11px; margin-bottom:6px;">PENDING HUMAN REVIEW</div><div class="collusion-grid">${reviewCards}</div>`
+    : "";
+  document.getElementById("collusion-panel").innerHTML = `${reviewSection}<div class="collusion-grid">${pairCards}</div>`;
+}
+
+function renderFederatedModel(label, m) {
+  const last = (m.rounds || [])[m.rounds.length - 1];
+  return `
+    <div class="fed-card">
+      <div class="fed-stat"><div class="label">${label} Version</div><div class="value">${m.version}</div></div>
+      <div class="fed-stat"><div class="label">${label} Best Error</div><div class="value">${fmtNum(m.best_error, 4)}</div></div>
+      <div class="fed-stat"><div class="label">${label} Last Round</div><div class="value" style="color:${last && last.accepted ? 'var(--green)' : 'var(--red)'}">${last ? (last.accepted ? "accepted" : "rejected") : "—"}</div></div>
+    </div>
+  `;
 }
 
 function renderFederated(fed) {
@@ -383,13 +424,11 @@ function renderFederated(fed) {
     document.getElementById("fed-panel").innerHTML = `<div class="empty-state">No aggregation rounds yet.</div>`;
     return;
   }
-  const last = (fed.rounds || [])[fed.rounds.length - 1];
   document.getElementById("fed-panel").innerHTML = `
+    ${renderFederatedModel("Autoencoder", fed.autoencoder)}
+    ${renderFederatedModel("GRU", fed.gru)}
     <div class="fed-card">
-      <div class="fed-stat"><div class="label">Version</div><div class="value">${fed.version}</div></div>
-      <div class="fed-stat"><div class="label">Best Error</div><div class="value">${fmtNum(fed.best_error, 4)}</div></div>
       <div class="fed-stat"><div class="label">Validation Samples</div><div class="value">${fed.validation_buffer_size}</div></div>
-      <div class="fed-stat"><div class="label">Last Round</div><div class="value" style="color:${last && last.accepted ? 'var(--green)' : 'var(--red)'}">${last ? (last.accepted ? "accepted" : "rejected") : "—"}</div></div>
     </div>
   `;
 }

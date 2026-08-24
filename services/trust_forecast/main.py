@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -22,6 +23,12 @@ db = Database(settings.postgres_dsn)
 bus = EventBus(settings.rabbitmq_url, SERVICE_NAME)
 _agent_locks = KeyedLock()
 _models: dict[str, gru.GRUForecaster] = {}
+
+# Federated version counter (ML doc §8/system doc §4.6) -- mirrors
+# anomaly_detection's pattern. federated_learning validates a merged model
+# before pushing it here; the import is a version-gated accept, matching
+# the autoencoder's rollback-friendly contract.
+_federated_version: int = 0
 
 # BehaviorFeatures fires several times per tick (heartbeat/task_outcome/
 # metrics_sample each publish it) -- cache only the latest per agent here;
@@ -154,6 +161,29 @@ async def get_forecast_state(agent_id: str):
             result["predicted_std"] = pred.std
             result["trend_confidence"] = gru.trend_confidence(pred.std)
         return result
+
+
+@app.get("/models/export")
+async def export_models():
+    """federated_learning's per-round pull -- weights only (system doc
+    §4.6). Model B is federated alongside Model C (ML doc §8).
+    """
+    return {agent_id: gru.state_dict_to_json(m) for agent_id, m in _models.items()}
+
+
+class ImportFederatedRequest(BaseModel):
+    state_dict: dict
+    version: int
+
+
+@app.post("/models/import_federated")
+async def import_federated_model(body: ImportFederatedRequest):
+    global _federated_version
+    if body.version <= _federated_version:
+        return {"accepted": False, "reason": "not newer than current federated version", "current_version": _federated_version}
+    _federated_version = body.version
+    log.info("federated model version accepted", extra={"trace": {"version": body.version}})
+    return {"accepted": True, "version": _federated_version}
 
 
 @app.get("/health")

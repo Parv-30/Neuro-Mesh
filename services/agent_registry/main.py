@@ -9,7 +9,14 @@ from sqlalchemy import select
 from models import Agent
 from neurotrust_common import EventBus, get_logger, get_settings
 from neurotrust_common.db import Database
-from neurotrust_common.schemas import AgentHeartbeat, AgentMissedHeartbeat
+from neurotrust_common.schemas import (
+    AgentHeartbeat,
+    AgentIsolationRequested,
+    AgentMissedHeartbeat,
+    AgentReinstateRequested,
+    AgentRoleChangeRequested,
+    AgentTaskChangeRequested,
+)
 
 SERVICE_NAME = "agent_registry"
 HEARTBEAT_INTERVAL_S = 5
@@ -50,10 +57,79 @@ async def _missed_heartbeat_monitor() -> None:
             await session.commit()
 
 
+async def _set_role(agent_id: str, role: str) -> bool:
+    async with db.session() as session:
+        agent = await session.get(Agent, agent_id)
+        if agent is None:
+            return False
+        agent.role = role
+        await session.commit()
+    log.info("agent role updated", extra={"trace": {"agent_id": agent_id, "role": role}})
+    return True
+
+
+async def _set_task(agent_id: str, current_task: str | None) -> bool:
+    async with db.session() as session:
+        agent = await session.get(Agent, agent_id)
+        if agent is None:
+            return False
+        agent.current_task = current_task
+        await session.commit()
+    log.info("agent task updated", extra={"trace": {"agent_id": agent_id, "current_task": current_task}})
+    return True
+
+
+async def _set_isolated(agent_id: str) -> bool:
+    async with db.session() as session:
+        agent = await session.get(Agent, agent_id)
+        if agent is None:
+            return False
+        agent.status = "isolated"
+        await session.commit()
+    log.info("agent isolated", extra={"trace": {"agent_id": agent_id}})
+    return True
+
+
+async def _set_reinstated(agent_id: str) -> bool:
+    async with db.session() as session:
+        agent = await session.get(Agent, agent_id)
+        if agent is None:
+            return False
+        agent.status = "active"
+        agent.missed_beats = 0
+        await session.commit()
+    log.info("agent reinstated", extra={"trace": {"agent_id": agent_id}})
+    return True
+
+
+async def on_role_change_requested(event: AgentRoleChangeRequested) -> None:
+    if not await _set_role(event.agent_id, event.role):
+        log.warning("role change requested for unknown agent", extra={"trace": {"agent_id": event.agent_id}})
+
+
+async def on_task_change_requested(event: AgentTaskChangeRequested) -> None:
+    if not await _set_task(event.agent_id, event.current_task):
+        log.warning("task change requested for unknown agent", extra={"trace": {"agent_id": event.agent_id}})
+
+
+async def on_isolation_requested(event: AgentIsolationRequested) -> None:
+    if not await _set_isolated(event.agent_id):
+        log.warning("isolation requested for unknown agent", extra={"trace": {"agent_id": event.agent_id}})
+
+
+async def on_reinstate_requested(event: AgentReinstateRequested) -> None:
+    if not await _set_reinstated(event.agent_id):
+        log.warning("reinstate requested for unknown agent", extra={"trace": {"agent_id": event.agent_id}})
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await db.create_all()
     await bus.connect()
+    await bus.subscribe(["agent.role_change_requested"], AgentRoleChangeRequested, on_role_change_requested)
+    await bus.subscribe(["agent.task_change_requested"], AgentTaskChangeRequested, on_task_change_requested)
+    await bus.subscribe(["agent.isolation_requested"], AgentIsolationRequested, on_isolation_requested)
+    await bus.subscribe(["agent.reinstate_requested"], AgentReinstateRequested, on_reinstate_requested)
     monitor_task = asyncio.create_task(_missed_heartbeat_monitor())
     log.info("agent_registry started")
     yield
@@ -167,40 +243,29 @@ async def get_agent(agent_id: str):
 
 @app.patch("/agents/{agent_id}/role")
 async def update_role(agent_id: str, body: RoleUpdateRequest):
-    async with db.session() as session:
-        agent = await session.get(Agent, agent_id)
-        if agent is None:
-            raise HTTPException(404, f"agent {agent_id} not registered")
-        agent.role = body.role
-        await session.commit()
-    log.info("agent role updated", extra={"trace": {"agent_id": agent_id, "role": body.role}})
+    """Kept for manual/admin use -- the decision pipeline itself now
+    triggers role changes via the agent.role_change_requested event
+    (system doc §2/§12: writes flow through the bus, not direct
+    request-response) rather than calling this endpoint.
+    """
+    if not await _set_role(agent_id, body.role):
+        raise HTTPException(404, f"agent {agent_id} not registered")
     return {"agent_id": agent_id, "role": body.role}
 
 
 @app.patch("/agents/{agent_id}/task")
 async def update_task(agent_id: str, body: TaskUpdateRequest):
-    async with db.session() as session:
-        agent = await session.get(Agent, agent_id)
-        if agent is None:
-            raise HTTPException(404, f"agent {agent_id} not registered")
-        agent.current_task = body.current_task
-        await session.commit()
-    log.info(
-        "agent task updated",
-        extra={"trace": {"agent_id": agent_id, "current_task": body.current_task}},
-    )
+    """Kept for manual/admin use -- see update_role's note."""
+    if not await _set_task(agent_id, body.current_task):
+        raise HTTPException(404, f"agent {agent_id} not registered")
     return {"agent_id": agent_id, "current_task": body.current_task}
 
 
 @app.patch("/agents/{agent_id}/isolate")
 async def isolate_agent(agent_id: str):
-    async with db.session() as session:
-        agent = await session.get(Agent, agent_id)
-        if agent is None:
-            raise HTTPException(404, f"agent {agent_id} not registered")
-        agent.status = "isolated"
-        await session.commit()
-    log.info("agent isolated", extra={"trace": {"agent_id": agent_id}})
+    """Kept for manual/admin use -- see update_role's note."""
+    if not await _set_isolated(agent_id):
+        raise HTTPException(404, f"agent {agent_id} not registered")
     return {"agent_id": agent_id, "status": "isolated"}
 
 
@@ -210,17 +275,11 @@ async def reinstate_agent(agent_id: str):
     isolation was a one-way door until now -- an agent whose risk was a
     transient/false-positive spike stayed isolated forever, so any nonzero
     false-positive rate compounded into "everyone eventually isolated"
-    over a long enough run. agent_isolation calls this once an isolated
-    agent's risk has stayed low for a sustained period.
+    over a long enough run. Kept for manual/admin use -- see update_role's
+    note about the event-driven trigger path.
     """
-    async with db.session() as session:
-        agent = await session.get(Agent, agent_id)
-        if agent is None:
-            raise HTTPException(404, f"agent {agent_id} not registered")
-        agent.status = "active"
-        agent.missed_beats = 0
-        await session.commit()
-    log.info("agent reinstated", extra={"trace": {"agent_id": agent_id}})
+    if not await _set_reinstated(agent_id):
+        raise HTTPException(404, f"agent {agent_id} not registered")
     return {"agent_id": agent_id, "status": "active"}
 
 

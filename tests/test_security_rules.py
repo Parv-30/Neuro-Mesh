@@ -87,3 +87,51 @@ def test_classify_risk_bands():
     assert security_rules.classify_risk(0.9) == security_rules.RiskBand(isolate=True, watch=False)
     assert security_rules.classify_risk(0.5) == security_rules.RiskBand(isolate=False, watch=True)
     assert security_rules.classify_risk(0.1) == security_rules.RiskBand(isolate=False, watch=False)
+
+
+def test_check_replay_attack_no_hash_or_no_prior_sighting():
+    now = datetime.now(timezone.utc)
+    assert security_rules.check_replay_attack(None, None, now) is False
+    assert security_rules.check_replay_attack("abc", None, now) is False
+
+
+def test_check_replay_attack_reseen_within_window():
+    now = datetime.now(timezone.utc)
+    last_seen = now - timedelta(seconds=5)
+    assert security_rules.check_replay_attack("abc", last_seen, now) is True
+
+
+def test_check_replay_attack_reseen_outside_window():
+    now = datetime.now(timezone.utc)
+    last_seen = now - timedelta(seconds=security_rules.REPLAY_WINDOW_S + 5)
+    assert security_rules.check_replay_attack("abc", last_seen, now) is False
+
+
+def test_check_spoofed_identity_matching_sender_is_fine():
+    assert security_rules.check_spoofed_identity("agent-1", "agent-1") is False
+    assert security_rules.check_spoofed_identity("agent-1", None) is False
+
+
+def test_check_spoofed_identity_mismatched_sender_is_flagged():
+    assert security_rules.check_spoofed_identity("agent-1", "agent-2") is True
+
+
+def test_check_task_contradiction_success_then_failure():
+    assert security_rules.check_task_contradiction("success", "failed_critical") is True
+    assert security_rules.check_task_contradiction("success", "security_flagged") is True
+
+
+def test_check_task_contradiction_no_prior_or_consistent_outcome():
+    assert security_rules.check_task_contradiction(None, "failed_critical") is False
+    assert security_rules.check_task_contradiction("failed_critical", "failed_critical") is False
+
+
+def test_check_impossible_transition_valid_sequence():
+    assert security_rules.check_impossible_transition(None, "assigned") is False
+    assert security_rules.check_impossible_transition("assigned", "in_progress") is False
+    assert security_rules.check_impossible_transition("in_progress", "complete") is False
+
+
+def test_check_impossible_transition_skips_or_reverses_are_flagged():
+    assert security_rules.check_impossible_transition("complete", "in_progress") is True
+    assert security_rules.check_impossible_transition("failed", "assigned") is True

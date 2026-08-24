@@ -4,7 +4,7 @@ import httpx
 from fastapi import FastAPI
 
 from neurotrust_common import EventBus, get_logger, get_settings
-from neurotrust_common.schemas import DecisionAction
+from neurotrust_common.schemas import AgentTaskChangeRequested, DecisionAction
 
 SERVICE_NAME = "task_redistribution"
 AGENT_REGISTRY_URL = "http://agent_registry:8000"
@@ -39,8 +39,11 @@ async def on_decision(event: DecisionAction) -> None:
             log.warning("no candidate available for task redistribution", extra={"trace": {"agent_id": event.agent_id}})
             return
 
-        await client.patch(f"{AGENT_REGISTRY_URL}/agents/{target['agent_id']}/task", json={"current_task": task})
-        await client.patch(f"{AGENT_REGISTRY_URL}/agents/{event.agent_id}/task", json={"current_task": None})
+    # Task reassignment is a write/trigger, not a query -- flows through
+    # the event bus (system doc §2/§12); the candidate lookups above stay
+    # REST since they're read-only queries.
+    await bus.publish(AgentTaskChangeRequested(agent_id=target["agent_id"], current_task=task))
+    await bus.publish(AgentTaskChangeRequested(agent_id=event.agent_id, current_task=None))
 
     log.info(
         "task redistributed",

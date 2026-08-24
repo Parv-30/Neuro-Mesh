@@ -2,6 +2,16 @@
 pub/sub pattern described in the system architecture doc (§2, §12): one
 exchange, routing keys like "agent.heartbeat", each service binds only the
 routing keys it cares about.
+
+Convention for REST vs. events: state MUTATIONS (role changes, task
+reassignment, isolation, reinstatement) flow through this bus as events
+(e.g. agent.role_change_requested), never a direct synchronous PATCH --
+matching the system doc's "async event bus, not direct request-response"
+requirement. Read-only QUERIES (fetching current agent state, candidate
+lists, or federated_learning's bulky model-weight export/import) stay REST
+-- a documented, deliberate exception: modeling every read as a
+request/reply event or a locally-cached read-model would add real
+complexity for no behavioral benefit at this system's scale.
 """
 from __future__ import annotations
 
