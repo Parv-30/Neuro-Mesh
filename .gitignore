@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# Environment / secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Docker / local runtime
+*.log
+*.sqlite3
+.tmp/
+.tmp/**
+
+# OS/editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/
+
+# Build / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+.gitkeep
+
+# Test outputs
+coverage/
+htmlcov/
+
+# Local data
+data/
+models/
+checkpoints/
+
+# Ignore generated notebook outputs if added later
+.ipynb_checkpoints/
