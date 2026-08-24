@@ -236,5 +236,16 @@ services:
       agent_registry:
         condition: service_started
 
+  dashboard:
+    build:
+      context: .
+      dockerfile: services/dashboard/Dockerfile
+    restart: on-failure:5
+    ports:
+      - "8000:8000"
+    depends_on:
+      agent_registry:
+        condition: service_started
+
 volumes:
   pgdata:

@@ -1,5 +1,7 @@
 import time
+from collections import deque
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import FastAPI
 
@@ -11,12 +13,14 @@ SERVICE_NAME = "decision_engine"
 COOLDOWN_S = 60  # prevents leadership flapping / repeat redistribution spam
 ISOLATE_COOLDOWN_S = 20  # security flags act fast (doc §4.5) -- shorter, not zero, just anti-spam
 GROUP_REVIEW_COOLDOWN_S = 120  # collusion_detection already cools down per-group; this just protects per-agent spam
+RECENT_DECISIONS_CAP = 100  # dashboard's "recent activity" feed
 
 settings = get_settings(SERVICE_NAME)
 log = get_logger(SERVICE_NAME, settings.log_level)
 bus = EventBus(settings.rabbitmq_url, SERVICE_NAME)
 
 _last_action_at: dict[tuple[str, str], float] = {}
+_recent_decisions: deque = deque(maxlen=RECENT_DECISIONS_CAP)
 
 
 def _cooldown_ok(agent_id: str, action: str, cooldown_s: float = COOLDOWN_S) -> bool:
@@ -29,20 +33,35 @@ def _cooldown_ok(agent_id: str, action: str, cooldown_s: float = COOLDOWN_S) -> 
     return True
 
 
+async def _publish_decision(agent_id: str, role: str, action: str, rule: str, inputs: dict) -> None:
+    await bus.publish(DecisionAction(agent_id=agent_id, role=role, action=action, rule=rule, inputs=inputs))
+    if action != "none":
+        # dashboard's "recent activity" feed -- only genuine actions, not
+        # every routine "no threshold breached" evaluation
+        _recent_decisions.appendleft(
+            {
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "agent_id": agent_id,
+                "role": role,
+                "action": action,
+                "rule": rule,
+                "inputs": inputs,
+            }
+        )
+
+
 async def on_trust_score(event: TrustScore) -> None:
     decision = rules.evaluate(event.role, event.trust_score)
 
     if decision.action != "none" and not _cooldown_ok(event.agent_id, decision.action):
         return
 
-    await bus.publish(
-        DecisionAction(
-            agent_id=event.agent_id,
-            role=event.role,
-            action=decision.action,
-            rule=decision.rule,
-            inputs={"trust_score": event.trust_score, "confidence": event.confidence},
-        )
+    await _publish_decision(
+        event.agent_id,
+        event.role,
+        decision.action,
+        decision.rule,
+        {"trust_score": event.trust_score, "confidence": event.confidence},
     )
     if decision.action != "none":
         log.info(
@@ -65,14 +84,12 @@ async def on_security_risk(event: SecurityRiskUpdate) -> None:
     if not _cooldown_ok(event.agent_id, decision.action, ISOLATE_COOLDOWN_S):
         return
 
-    await bus.publish(
-        DecisionAction(
-            agent_id=event.agent_id,
-            role=event.role,
-            action=decision.action,
-            rule=decision.rule,
-            inputs={"security_score": event.security_score, "combined_risk": event.combined_risk},
-        )
+    await _publish_decision(
+        event.agent_id,
+        event.role,
+        decision.action,
+        decision.rule,
+        {"security_score": event.security_score, "combined_risk": event.combined_risk},
     )
     log.info(
         "decision made",
@@ -97,14 +114,12 @@ async def on_trust_forecast(event: TrustForecast) -> None:
     if not _cooldown_ok(event.agent_id, decision.action):
         return
 
-    await bus.publish(
-        DecisionAction(
-            agent_id=event.agent_id,
-            role=event.role,
-            action=decision.action,
-            rule=decision.rule,
-            inputs={"predicted_mean": event.predicted_mean, "predicted_std": event.predicted_std},
-        )
+    await _publish_decision(
+        event.agent_id,
+        event.role,
+        decision.action,
+        decision.rule,
+        {"predicted_mean": event.predicted_mean, "predicted_std": event.predicted_std},
     )
     log.info(
         "decision made",
@@ -129,14 +144,12 @@ async def on_collusion_flag(event: CollusionFlag) -> None:
     for agent_id in event.group:
         if not _cooldown_ok(agent_id, "flag_for_review", GROUP_REVIEW_COOLDOWN_S):
             continue
-        await bus.publish(
-            DecisionAction(
-                agent_id=agent_id,
-                role=event.roles.get(agent_id, "worker"),
-                action="flag_for_review",
-                rule=rule,
-                inputs={"group": event.group, "group_severity": event.group_severity, "windows_persisted": event.windows_persisted},
-            )
+        await _publish_decision(
+            agent_id,
+            event.roles.get(agent_id, "worker"),
+            "flag_for_review",
+            rule,
+            {"group": event.group, "group_severity": event.group_severity, "windows_persisted": event.windows_persisted},
         )
     log.warning(
         "decision made",
@@ -164,6 +177,11 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Autonomous Decision Engine", lifespan=lifespan)
+
+
+@app.get("/recent_decisions")
+async def get_recent_decisions(limit: int = 50):
+    return list(_recent_decisions)[:limit]
 
 
 @app.get("/health")
