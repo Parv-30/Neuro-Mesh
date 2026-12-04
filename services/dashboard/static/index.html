@@ -3,488 +3,575 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>NeuroTrust Mesh</title>
+<meta name="description" content="NeuroTrust Mesh operations console: agent trust, security risk, incidents and collusion reviews." />
+<title>NeuroTrust Mesh · Operations</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f172a'/%3E%3Cpath d='M9 22V10l14 12V10' stroke='%234c8dff' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
 <style>
   :root {
-    --bg: #0a0d13;
-    --bg-elevated: #10141d;
-    --card: #131824;
-    --card-border: #212838;
-    --text: #e7ebf3;
-    --text-dim: #8a93a6;
-    --text-faint: #5c6478;
-    --accent: #35e0c9;
-    --accent-dim: #1c8f80;
-    --green: #34d399;
-    --red: #f9697a;
-    --amber: #fbbf6a;
-    --purple: #b39dfb;
-    --blue: #6fb3fb;
-    --radius: 12px;
-    --mono: "SF Mono", "Cascadia Code", Consolas, monospace;
+    --bg: #0a1020;
+    --surface: #0f172a;
+    --surface-2: #131d35;
+    --surface-3: #1b2744;
+    --line: #24314f;
+    --line-soft: #1a2440;
+    --text: #e8edf7;
+    --text-dim: #a3b0c8;
+    --text-faint: #6c7a96;
+    --accent: #4c8dff;
+    --accent-soft: rgba(76, 141, 255, 0.14);
+    --ok: #34c88a;
+    --ok-soft: rgba(52, 200, 138, 0.14);
+    --warn: #f2b54a;
+    --warn-soft: rgba(242, 181, 74, 0.14);
+    --crit: #f26464;
+    --crit-soft: rgba(242, 100, 100, 0.14);
+    --sans: "Geist", -apple-system, "Segoe UI", system-ui, sans-serif;
+    --mono: "Geist Mono", "Cascadia Code", Consolas, monospace;
+    --r-lg: 12px;
+    --r-md: 8px;
+    --r-sm: 5px;
+    --z-toast: 30;
+    --z-header: 20;
   }
 
   * { box-sizing: border-box; }
-
-  html, body {
+  html { scroll-behavior: smooth; }
+  body {
     margin: 0;
-    padding: 0;
     background: var(--bg);
+    background-image: radial-gradient(1100px 520px at 90% -12%, rgba(76, 141, 255, 0.10), transparent 60%), radial-gradient(800px 400px at -5% 0%, rgba(52, 200, 138, 0.04), transparent 60%);
     color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    font-size: 14px;
+    font-family: var(--sans);
+    font-size: 13.5px;
     line-height: 1.5;
+    min-height: 100dvh;
+    -webkit-font-smoothing: antialiased;
   }
+  button { font: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .skip { position: absolute; left: -999px; top: 8px; background: var(--surface-2); color: var(--text); padding: 6px 10px; border-radius: var(--r-sm); }
+  .skip:focus { left: 8px; z-index: 99; }
 
-  body { min-height: 100vh; padding: 28px 32px 60px; }
+  /* ---------------------------------------------------------- header */
+  header.top {
+    position: sticky; top: 0; z-index: var(--z-header);
+    background: rgba(10, 16, 32, 0.82);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .top-inner {
+    max-width: 1440px; margin: 0 auto; padding: 12px 28px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .brand svg { flex-shrink: 0; }
+  .brand h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+  .brand .sub { color: var(--text-faint); font-size: 12.5px; }
+  .top-right { display: flex; align-items: center; gap: 14px; }
+  .health {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 4px 10px 4px 9px; border-radius: 999px; font-size: 12px; font-weight: 500;
+    background: var(--surface-2); border: 1px solid var(--line); color: var(--text-dim);
+  }
+  .health .led { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); }
+  .health.ok { color: var(--ok); } .health.ok .led { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+  .health.warn { color: var(--warn); } .health.warn .led { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+  .health.crit { color: var(--crit); } .health.crit .led { background: var(--crit); box-shadow: 0 0 0 3px var(--crit-soft); }
+  .updated { color: var(--text-faint); font-size: 11.5px; font-family: var(--mono); }
+  .updated.lost { color: var(--crit); }
 
-  .topbar {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    margin-bottom: 26px;
-    flex-wrap: wrap;
-    gap: 14px;
-  }
+  main { max-width: 1440px; margin: 0 auto; padding: 22px 28px 64px; }
 
-  .brand { display: flex; align-items: baseline; gap: 12px; }
-  .brand h1 {
-    font-size: 20px;
-    font-weight: 650;
-    margin: 0;
-    letter-spacing: -0.01em;
-  }
-  .brand .dot {
-    width: 8px; height: 8px; border-radius: 50%;
-    background: var(--accent);
-    display: inline-block;
-    box-shadow: 0 0 10px var(--accent);
-    animation: pulse 2s ease-in-out infinite;
-  }
-  @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.35; }
-  }
-  .brand .sub { color: var(--text-faint); font-size: 13px; }
+  /* ---------------------------------------------------------- KPIs */
+  .kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 1px; background: var(--line-soft);
+          border: 1px solid var(--line-soft); border-radius: var(--r-lg); overflow: hidden; margin-bottom: 20px; }
+  .kpi { background: var(--surface); padding: 14px 16px 15px; min-height: 84px; position: relative; }
+  .kpi .label { color: var(--text-faint); font-size: 11.5px; font-weight: 500; }
+  .kpi .value { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .kpi .hint { color: var(--text-faint); font-size: 11.5px; }
+  .kpi::before { content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 2px; border-radius: 2px; background: var(--line); }
+  .kpi.ok::before { background: var(--ok); } .kpi.warn::before { background: var(--warn); } .kpi.crit::before { background: var(--crit); } .kpi.accent::before { background: var(--accent); }
+  .kpi .value.ok { color: var(--ok); } .kpi .value.warn { color: var(--warn); } .kpi .value.crit { color: var(--crit); }
+  .kpi svg.spark { position: absolute; right: 14px; bottom: 14px; }
 
-  .status-line { color: var(--text-faint); font-size: 12px; font-family: var(--mono); }
+  /* ---------------------------------------------------------- panels */
+  .layout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+  .layout.lower { margin-top: 20px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .panel { background: var(--surface); border: 1px solid var(--line-soft); border-radius: var(--r-lg); overflow: hidden; }
+  .panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 14px 18px 12px; border-bottom: 1px solid var(--line-soft); }
+  .panel-head h2 { margin: 0; font-size: 13.5px; font-weight: 600; letter-spacing: -0.005em; }
+  .panel-head .note { color: var(--text-faint); font-size: 12px; text-wrap: pretty; }
+  .panel-body { padding: 6px 0; }
+  .panel-body.pad { padding: 14px 18px 16px; }
 
-  .stats {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-    gap: 12px;
-    margin-bottom: 28px;
-  }
-  .stat {
-    background: var(--card);
-    border: 1px solid var(--card-border);
-    border-radius: var(--radius);
-    padding: 14px 16px;
-  }
-  .stat .label { color: var(--text-faint); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
-  .stat .value { font-size: 24px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
-  .stat .value.green { color: var(--green); }
-  .stat .value.red { color: var(--red); }
-  .stat .value.accent { color: var(--accent); }
+  /* ---------------------------------------------------------- agent table */
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 11.5px; font-weight: 500; color: var(--text-faint); padding: 8px 12px; }
+  th:first-child, td:first-child { padding-left: 18px; }
+  th:last-child, td:last-child { padding-right: 18px; }
+  td { padding: 10px 12px; border-top: 1px solid var(--line-soft); vertical-align: middle; }
+  tr.agent-row { cursor: pointer; transition: background-color 0.18s ease; }
+  tr.agent-row:hover { background: var(--surface-2); }
+  tr.agent-row.open { background: var(--surface-2); }
+  .agent-name { font-family: var(--mono); font-size: 12.5px; font-weight: 500; }
+  td.agent-cell { white-space: nowrap; }
+  .role { display: inline-block; margin-left: 8px; font-size: 10.5px; font-weight: 500; color: var(--text-faint);
+          border: 1px solid var(--line); padding: 0 6px; border-radius: var(--r-sm); }
+  .role.leader { color: var(--accent); border-color: rgba(76, 141, 255, 0.4); }
+  .status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; }
+  .status::before { content: ""; width: 6px; height: 6px; border-radius: 2px; background: currentColor; }
+  .status.active { color: var(--ok); }
+  .status.isolated { color: var(--crit); }
+  .status.other { color: var(--text-dim); }
+  .meter { display: flex; align-items: center; gap: 9px; min-width: 120px; }
+  .meter .track { flex: 1; height: 5px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+  .meter .fill { height: 100%; border-radius: 3px; transition: width 0.45s cubic-bezier(.2,.7,.2,1); }
+  .meter .fill.trust { background: linear-gradient(90deg, #2f6fe0, var(--accent)); }
+  .meter .fill.low { background: var(--ok); } .meter .fill.mid { background: var(--warn); } .meter .fill.high { background: var(--crit); }
+  .meter .v { width: 36px; text-align: right; font-family: var(--mono); font-size: 12px; color: var(--text-dim); }
+  .trend { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+  .trend.up { color: var(--ok); } .trend.down { color: var(--crit); } .trend.flat { color: var(--text-faint); }
+  .muted { color: var(--text-faint); }
+  tr.detail-row td { padding: 0 18px 14px; border-top: none; background: var(--surface-2); }
+  .detail-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 18px; padding-top: 2px; }
+  .detail-grid .k { color: var(--text-faint); font-size: 11.5px; }
+  .detail-grid .v { font-family: var(--mono); font-size: 12px; color: var(--text-dim); word-break: break-all; }
+  .explain { margin-top: 10px; color: var(--text-dim); font-size: 12.5px; max-width: 75ch; }
+  .recovery { margin-top: 10px; font-size: 12.5px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .recovery.ok { color: var(--ok); } .recovery.crit { color: var(--crit); } .recovery.warn { color: var(--warn); }
 
-  h2.section {
-    font-size: 13px;
-    text-transform: uppercase;
-    letter-spacing: 0.07em;
-    color: var(--text-faint);
-    margin: 34px 0 14px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
+  /* ---------------------------------------------------------- buttons */
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+    font-size: 12.5px; font-weight: 500; padding: 6px 12px; border-radius: var(--r-md);
+    border: 1px solid var(--line); background: var(--surface-3); color: var(--text);
+    transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.1s ease;
   }
-  h2.section::after {
-    content: "";
-    flex: 1;
-    height: 1px;
-    background: var(--card-border);
-  }
+  .btn:hover { border-color: var(--text-faint); background: #22305a; }
+  .btn:active { transform: translateY(1px); }
+  .btn:disabled { opacity: 0.5; cursor: progress; }
+  .btn.danger { color: var(--crit); border-color: rgba(242, 100, 100, 0.4); }
+  .btn.danger:hover { background: var(--crit-soft); }
+  .btn.quiet { background: transparent; }
 
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
-    gap: 14px;
+  /* ---------------------------------------------------------- incidents */
+  .inc { border-top: 1px solid var(--line-soft); }
+  .inc:first-child { border-top: none; }
+  .inc > button.inc-head {
+    width: 100%; text-align: left; background: none; border: 0; color: inherit; cursor: pointer;
+    padding: 12px 18px; display: grid; grid-template-columns: auto 1fr auto; gap: 4px 12px; align-items: center;
+    transition: background-color 0.18s ease;
   }
+  .inc > button.inc-head:hover { background: var(--surface-2); }
+  .inc.open > button.inc-head { background: var(--surface-2); }
+  .cause {
+    font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: var(--r-sm); white-space: nowrap; min-width: 96px; text-align: center;
+    background: var(--accent-soft); color: var(--accent);
+  }
+  .cause.no_fault { background: var(--ok-soft); color: var(--ok); }
+  .cause.unknown { background: var(--surface-3); color: var(--text-dim); }
+  .cause.pending { background: transparent; color: var(--text-faint); border: 1px dashed var(--line); }
+  .cause.collusion, .cause.silent_crash { background: var(--crit-soft); color: var(--crit); }
+  .inc-agents { font-family: var(--mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .inc-when { color: var(--text-faint); font-size: 11.5px; font-family: var(--mono); white-space: nowrap; }
+  .inc-sub { grid-column: 2 / 4; color: var(--text-faint); font-size: 11.5px; display: flex; gap: 10px; align-items: center; }
+  .conf { display: inline-flex; align-items: center; gap: 6px; }
+  .conf .track { width: 46px; height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+  .conf .fill { height: 100%; background: var(--text-dim); }
+  .inc-body { padding: 0 18px 14px; background: var(--surface-2); }
+  .inc-summary { color: var(--text); font-size: 13px; max-width: 72ch; text-wrap: pretty; margin: 0 0 10px; }
+  .inc-section { color: var(--text-faint); font-size: 11.5px; font-weight: 500; margin: 12px 0 4px; }
+  .ev { list-style: none; margin: 0; padding: 0; }
+  .ev li { font-size: 12.5px; color: var(--text-dim); padding: 4px 0; display: grid; grid-template-columns: minmax(0, 220px) 1fr; gap: 10px; border-top: 1px solid var(--line-soft); }
+  .ev li:first-child { border-top: none; }
+  .ev code { font-family: var(--mono); font-size: 11.5px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tags { display: flex; flex-wrap: wrap; gap: 5px; }
+  .tag { font-size: 11px; padding: 1px 7px; border-radius: var(--r-sm); background: var(--surface-3); color: var(--text-dim); }
+  .tag.hot { background: var(--warn-soft); color: var(--warn); }
+  .downgrade { margin-top: 10px; font-size: 12px; color: var(--warn); }
+  .inc-stats { margin-top: 12px; font-family: var(--mono); font-size: 11px; color: var(--text-faint); }
 
-  .card {
-    background: var(--card);
-    border: 1px solid var(--card-border);
-    border-radius: var(--radius);
-    padding: 16px 18px;
-    transition: border-color 0.2s ease;
-  }
-  .card.isolated { border-color: rgba(249, 105, 122, 0.4); }
+  /* ---------------------------------------------------------- reviews / pairs */
+  .review { border: 1px solid rgba(242, 181, 74, 0.35); background: linear-gradient(180deg, var(--warn-soft), transparent 70%);
+            border-radius: var(--r-md); padding: 12px 14px; margin-bottom: 10px; }
+  .review .pair { font-family: var(--mono); font-weight: 500; }
+  .review .why { color: var(--text-dim); font-size: 12.5px; margin: 3px 0 10px; }
+  .review .actions { display: flex; gap: 8px; }
+  .pairs td { font-size: 12.5px; }
+  .pairs .pair { font-family: var(--mono); }
 
-  .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-  .agent-id { font-family: var(--mono); font-size: 14px; font-weight: 600; }
-  .badges { display: flex; gap: 6px; }
+  /* ---------------------------------------------------------- decisions */
+  .act { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: var(--r-sm); white-space: nowrap; }
+  .act.isolate { background: var(--crit-soft); color: var(--crit); }
+  .act.reassign_leader { background: var(--accent-soft); color: var(--accent); }
+  .act.redistribute_tasks { background: var(--warn-soft); color: var(--warn); }
+  .act.flag_for_review { background: var(--surface-3); color: var(--text-dim); }
+  .decisions td { font-size: 12.5px; }
+  .decisions .rule { color: var(--text-faint); max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
+  .decisions .who { font-family: var(--mono); white-space: nowrap; }
+  .scroll { max-height: 420px; overflow-y: auto; }
 
-  .badge {
-    font-size: 10.5px;
-    font-weight: 650;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    padding: 3px 8px;
-    border-radius: 6px;
-  }
-  .badge.leader { background: rgba(179, 157, 251, 0.15); color: var(--purple); }
-  .badge.worker { background: rgba(138, 147, 166, 0.15); color: var(--text-dim); }
-  .badge.active { background: rgba(52, 211, 153, 0.15); color: var(--green); }
-  .badge.isolated { background: rgba(249, 105, 122, 0.15); color: var(--red); }
+  /* ---------------------------------------------------------- federated */
+  .fed { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--line-soft); }
+  .fed > div { background: var(--surface); padding: 14px 18px; }
+  .fed .name { font-size: 12.5px; font-weight: 600; margin-bottom: 8px; }
+  .fed dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 12.5px; }
+  .fed dt { color: var(--text-faint); }
+  .fed dd { margin: 0; text-align: right; font-family: var(--mono); color: var(--text-dim); }
+  .fed dd.ok { color: var(--ok); } .fed dd.crit { color: var(--crit); }
 
-  .metric-row { display: flex; align-items: center; gap: 10px; margin: 9px 0; }
-  .metric-label {
-    width: 68px; flex-shrink: 0;
-    color: var(--text-faint); font-size: 11.5px;
-  }
-  .bar-track {
-    flex: 1; height: 6px; border-radius: 4px;
-    background: #1b2130; overflow: hidden;
-  }
-  .bar-fill { height: 100%; border-radius: 4px; transition: width 0.4s ease; }
-  .bar-fill.trust { background: linear-gradient(90deg, var(--accent-dim), var(--accent)); }
-  .bar-fill.risk-low { background: var(--green); }
-  .bar-fill.risk-mid { background: var(--amber); }
-  .bar-fill.risk-high { background: var(--red); }
-  .metric-value {
-    width: 42px; flex-shrink: 0; text-align: right;
-    font-family: var(--mono); font-size: 12px; color: var(--text-dim);
-  }
-
-  .explanation {
-    font-size: 11.5px; color: var(--text-faint);
-    margin-top: 10px; padding-top: 10px;
-    border-top: 1px solid var(--card-border);
-    line-height: 1.5;
-  }
-
-  .meta-row {
-    display: flex; justify-content: space-between;
-    font-size: 11.5px; color: var(--text-faint);
-    margin-top: 8px;
-  }
-  .meta-row span.v { color: var(--text-dim); font-family: var(--mono); }
-
-  .forecast-trend { display: inline-flex; align-items: center; gap: 3px; font-family: var(--mono); }
-  .forecast-trend.up { color: var(--green); }
-  .forecast-trend.down { color: var(--red); }
-  .forecast-trend.flat { color: var(--text-faint); }
-
-  .empty-state {
-    color: var(--text-faint);
-    font-size: 13px;
-    padding: 30px;
-    text-align: center;
-    border: 1px dashed var(--card-border);
-    border-radius: var(--radius);
-  }
-
-  .feed { display: flex; flex-direction: column; gap: 8px; }
-  .feed-item {
-    display: grid;
-    grid-template-columns: 90px 100px 120px 1fr;
-    gap: 12px;
-    align-items: baseline;
-    background: var(--card);
-    border: 1px solid var(--card-border);
-    border-radius: 8px;
-    padding: 9px 14px;
-    font-size: 12px;
-  }
-  .feed-item .time { color: var(--text-faint); font-family: var(--mono); font-size: 11px; }
-  .feed-item .agent { font-family: var(--mono); color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .feed-item .rule { color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-  .action-pill {
-    font-size: 10.5px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.03em;
-    padding: 2px 8px; border-radius: 5px; width: fit-content;
-  }
-  .action-pill.isolate { background: rgba(249, 105, 122, 0.15); color: var(--red); }
-  .action-pill.reassign_leader { background: rgba(179, 157, 251, 0.15); color: var(--purple); }
-  .action-pill.redistribute_tasks { background: rgba(251, 191, 106, 0.15); color: var(--amber); }
-  .op-actions { display: flex; gap: 8px; margin-top: 10px; }
-  .op-btn {
-    font: inherit; font-size: 12px; padding: 5px 12px; border-radius: 8px; cursor: pointer;
-    border: 1px solid var(--card-border); background: var(--bg-elevated); color: var(--text);
-  }
-  .op-btn:hover { border-color: var(--text-faint); }
-  .op-btn.approve { color: var(--red); border-color: rgba(249,105,122,0.4); }
-  .op-btn.dismiss { color: var(--green); border-color: rgba(52,211,153,0.4); }
-  .op-btn:disabled { opacity: 0.5; cursor: wait; }
-  .action-pill.flag_for_review { background: rgba(111, 179, 251, 0.15); color: var(--blue); }
-
-  .collusion-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
-  .pair-card {
-    background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius);
-    padding: 13px 16px; font-size: 12px;
-  }
-  .pair-card.persisted { border-color: rgba(251, 191, 106, 0.45); }
-  .pair-title { font-family: var(--mono); font-weight: 600; margin-bottom: 8px; }
-  .signal-tags { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 8px; }
-  .signal-tag {
-    font-size: 10px; padding: 2px 6px; border-radius: 4px;
-    background: #1b2130; color: var(--text-faint);
-  }
-  .signal-tag.elevated { background: rgba(251, 191, 106, 0.18); color: var(--amber); }
-
-  .fed-card {
-    background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius);
-    padding: 16px 18px; display: flex; gap: 28px; flex-wrap: wrap;
-  }
-  .fed-stat .label { color: var(--text-faint); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
-  .fed-stat .value { font-family: var(--mono); font-size: 16px; margin-top: 3px; }
-
+  /* ---------------------------------------------------------- states */
+  .empty { padding: 26px 18px; color: var(--text-faint); font-size: 12.5px; text-align: center; }
+  .skeleton { height: 12px; border-radius: 4px; background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2));
+              background-size: 200% 100%; animation: shimmer 1.4s ease-in-out infinite; }
+  @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+  .toast { position: fixed; right: 20px; bottom: 20px; z-index: var(--z-toast); max-width: 380px;
+           background: var(--surface-3); border: 1px solid rgba(242, 100, 100, 0.45); color: var(--text);
+           padding: 10px 14px; border-radius: var(--r-md); font-size: 12.5px;
+           transform: translateY(12px); opacity: 0; transition: transform 0.25s ease, opacity 0.25s ease; pointer-events: none; }
+  .toast.show { transform: none; opacity: 1; }
   ::-webkit-scrollbar { width: 8px; height: 8px; }
-  ::-webkit-scrollbar-thumb { background: var(--card-border); border-radius: 4px; }
-  .sub-note { color: var(--text-faint); font-size: 12px; margin: -6px 0 10px; }
-  .incident { background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius);
-              padding: 12px 14px; margin-bottom: 8px; }
-  .incident .head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  .incident .agents { font-family: var(--mono); font-size: 12px; color: var(--text-dim); }
-  .cause { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #1d2433; color: var(--accent); }
-  .cause.unknown, .cause.pending { color: var(--text-dim); }
-  .cause.no_fault { color: var(--green); }
-  .incident .summary { margin-top: 6px; font-size: 13px; line-height: 1.45; }
-  .incident .meta { color: var(--text-faint); font-size: 11px; margin-top: 4px; font-family: var(--mono); }
-  .incident details { margin-top: 8px; }
-  .incident summary { cursor: pointer; color: var(--text-dim); font-size: 12px; }
-  .incident ul { margin: 6px 0 0 16px; padding: 0; font-size: 12px; color: var(--text-dim); }
-  .incident li { margin: 2px 0; }
-  .incident code { font-family: var(--mono); color: var(--blue); }
+  ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+
+  @media (max-width: 1100px) {
+    .layout, .layout.lower { grid-template-columns: 1fr; }
+    .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 900px) {
+    .col-trend, .col-missed { display: none; }
+    .meter { min-width: 90px; }
+  }
+  @media (max-width: 640px) {
+    main, .top-inner { padding-left: 14px; padding-right: 14px; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .brand .sub, .col-forecast, .col-missed { display: none; }
+    .fed { grid-template-columns: 1fr; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 
-  <div class="topbar">
+<header class="top">
+  <div class="top-inner">
     <div class="brand">
-      <span class="dot"></span>
+      <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#131d35" stroke="#24314f"/><path d="M9 22V10l14 12V10" stroke="#4c8dff" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <h1>NeuroTrust Mesh</h1>
-      <span class="sub">live agent trust &amp; security overview</span>
+      <span class="sub">Operations console</span>
     </div>
-    <div class="status-line" id="status-line">connecting…</div>
+    <div class="top-right">
+      <span class="health" id="health"><span class="led"></span><span id="health-text">Connecting</span></span>
+      <span class="updated" id="status-line">—</span>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <section class="kpis" id="kpis" aria-label="Mesh summary"></section>
+
+  <div class="layout">
+    <section class="panel" aria-labelledby="h-agents">
+      <div class="panel-head">
+        <h2 id="h-agents">Agents</h2>
+        <span class="note">Select a row for trust reasoning, task and recovery</span>
+      </div>
+      <div id="agent-table"><div class="panel-body pad"><div class="skeleton"></div></div></div>
+    </section>
+
+    <section class="panel" aria-labelledby="h-incidents">
+      <div class="panel-head">
+        <h2 id="h-incidents">Incidents</h2>
+        <span class="note">Root-cause reports · the detective explains, it never acts</span>
+      </div>
+      <div class="scroll" id="incident-panel"><div class="panel-body pad"><div class="skeleton"></div></div></div>
+    </section>
   </div>
 
-  <div class="stats" id="stats"></div>
+  <div class="layout lower">
+    <section class="panel" aria-labelledby="h-collusion">
+      <div class="panel-head">
+        <h2 id="h-collusion">Collusion</h2>
+        <span class="note">Never isolated automatically · an operator decides</span>
+      </div>
+      <div id="collusion-panel"></div>
+    </section>
 
-  <h2 class="section">Agents</h2>
-  <div class="grid" id="agent-grid"></div>
+    <section class="panel" aria-labelledby="h-decisions">
+      <div class="panel-head">
+        <h2 id="h-decisions">Decisions</h2>
+        <span class="note">Latest actions from decision_engine</span>
+      </div>
+      <div class="scroll" id="decision-feed"></div>
+    </section>
+  </div>
 
-  <h2 class="section">Incident Reports</h2>
-  <div class="sub-note">Root-cause reports from incident_detective. Read-only: the detective explains, it never acts.</div>
-  <div id="incident-panel"></div>
+  <section class="panel" style="margin-top:20px" aria-labelledby="h-fed">
+    <div class="panel-head">
+      <h2 id="h-fed">Federated learning</h2>
+      <span class="note">Shared models; a round is accepted only if it beats the best validated error</span>
+    </div>
+    <div id="fed-panel"></div>
+  </section>
+</main>
 
-  <h2 class="section">Collusion Signals</h2>
-  <div id="collusion-panel"></div>
-
-  <h2 class="section">Federated Learning</h2>
-  <div id="fed-panel"></div>
-
-  <h2 class="section">Recent Decisions</h2>
-  <div class="feed" id="decision-feed"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
 const REFRESH_MS = 4000;
+const HISTORY = 45;             // trust readings kept per agent for sparklines (~3 min)
+const trustHistory = {};        // agent_id -> [trust,...]
+const avgHistory = [];
+let openAgent = null;
+const openIncidents = new Set();
+const incidentCache = {};
 
-function fmtPct(x) {
-  if (x === null || x === undefined) return "—";
-  return Math.round(x * 100) + "%";
-}
-function fmtNum(x, d = 2) {
-  if (x === null || x === undefined) return "—";
-  return Number(x).toFixed(d);
-}
-function riskClass(x) {
-  if (x === null || x === undefined) return "risk-low";
-  if (x > 0.7) return "risk-high";
-  if (x > 0.4) return "risk-mid";
-  return "risk-low";
-}
-function timeAgo(iso) {
-  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
-  if (s < 60) return s + "s ago";
-  if (s < 3600) return Math.floor(s / 60) + "m ago";
-  return Math.floor(s / 3600) + "h ago";
-}
+// ------------------------------------------------------------ helpers
+const pct = x => (x === null || x === undefined) ? "—" : Math.round(x * 100) + "%";
+const fix = (x, d = 2) => (x === null || x === undefined) ? "—" : Number(x).toFixed(d);
 function esc(s) {
   const d = document.createElement("div");
   d.innerText = s ?? "";
-  // also escape quotes: values are interpolated into attributes too
   return d.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
+function ago(iso) {
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m";
+  return Math.floor(s / 3600) + "h";
+}
+const riskLevel = x => x == null ? "low" : x > 0.7 ? "high" : x > 0.4 ? "mid" : "low";
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove("show"), 5000);
+}
+function spark(values, w = 84, h = 26, color = "var(--accent)") {
+  if (!values || values.length < 2) return "";
+  const lo = Math.min(...values), hi = Math.max(...values);
+  const span = Math.max(hi - lo, 0.02);
+  const pts = values.map((v, i) => `${(i / (values.length - 1) * w).toFixed(1)},${(h - 2 - (v - lo) / span * (h - 4)).toFixed(1)}`);
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">
+    <polyline points="${pts.join(" ")}" fill="none" stroke="${color}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" opacity="0.9"/></svg>`;
+}
+function push(arr, v) { arr.push(v); if (arr.length > HISTORY) arr.shift(); }
 
-function renderStats(summary) {
+// ------------------------------------------------------------ header + KPIs
+function renderHealth(summary, incidents, reviews) {
+  const el = document.getElementById("health");
+  const open = incidents.filter(i => i.status === "collecting" || i.status === "investigating").length;
+  let cls = "ok", text = "Healthy";
+  if (summary.total_agents && summary.isolated / summary.total_agents >= 0.5) { cls = "crit"; text = "Critical"; }
+  else if (summary.isolated > 0 || reviews.length > 0 || open > 0) { cls = "warn"; text = "Degraded"; }
+  if (!summary.total_agents) { cls = ""; text = "No agents"; }
+  el.className = "health " + cls;
+  document.getElementById("health-text").textContent = text;
+}
+
+function renderKpis(summary, incidents, reviews) {
+  const open = incidents.filter(i => i.status === "collecting" || i.status === "investigating").length;
+  const reported = incidents.filter(i => i.status === "reported").length;
   const items = [
-    { label: "Agents", value: summary.total_agents, cls: "" },
-    { label: "Active", value: summary.active, cls: "green" },
-    { label: "Isolated", value: summary.isolated, cls: summary.isolated > 0 ? "red" : "" },
-    { label: "Leaders", value: summary.leaders, cls: "" },
-    { label: "Avg Trust", value: summary.avg_trust !== null ? fmtPct(summary.avg_trust) : "—", cls: "accent" },
+    { label: "Agents", tone: "accent", value: summary.total_agents, hint: `${summary.leaders} leader` + (summary.leaders === 1 ? "" : "s") },
+    { label: "Active", value: summary.active, cls: summary.active === summary.total_agents ? "ok" : "", hint: "serving tasks" },
+    { label: "Isolated", value: summary.isolated, cls: summary.isolated ? "crit" : "", hint: summary.isolated ? "awaiting recovery" : "none" },
+    { label: "Average trust", tone: "accent", value: pct(summary.avg_trust), hint: "Bayesian posterior mean", spark: spark(avgHistory) },
+    { label: "Open incidents", value: open, cls: open ? "warn" : "", hint: `${reported} reported recently` },
+    { label: "Pending reviews", value: reviews.length, cls: reviews.length ? "warn" : "", hint: "collusion groups" },
   ];
-  document.getElementById("stats").innerHTML = items.map(i => `
-    <div class="stat">
+  document.getElementById("kpis").innerHTML = items.map(i => `
+    <div class="kpi ${i.cls || i.tone || ""}">
       <div class="label">${i.label}</div>
-      <div class="value ${i.cls}">${i.value}</div>
-    </div>
-  `).join("");
+      <div class="value ${i.cls || ""}">${i.value ?? "—"}</div>
+      <div class="hint">${i.hint}</div>
+      ${i.spark || ""}
+    </div>`).join("");
 }
 
-function forecastTrend(agent) {
-  const f = agent.forecast;
-  const t = agent.trust;
-  if (!f || f.predicted_mean === undefined || !t) return `<span class="forecast-trend flat">— no forecast yet</span>`;
+// ------------------------------------------------------------ agents
+function forecastCell(a) {
+  const f = a.forecast, t = a.trust;
+  if (!f || f.predicted_mean === undefined || !t) return `<span class="trend flat">warming up</span>`;
   const diff = f.predicted_mean - t.trust_score;
-  if (Math.abs(diff) < 0.03) return `<span class="forecast-trend flat">→ ${fmtPct(f.predicted_mean)} steady</span>`;
-  if (diff > 0) return `<span class="forecast-trend up">↑ ${fmtPct(f.predicted_mean)} rising</span>`;
-  return `<span class="forecast-trend down">↓ ${fmtPct(f.predicted_mean)} falling</span>`;
+  if (Math.abs(diff) < 0.03) return `<span class="trend flat">→ ${pct(f.predicted_mean)}</span>`;
+  return diff > 0 ? `<span class="trend up">↑ ${pct(f.predicted_mean)}</span>` : `<span class="trend down">↓ ${pct(f.predicted_mean)}</span>`;
 }
 
-function renderRecovery(agent) {
-  if (agent.status !== "isolated") return "";
-  const r = agent.recovery;
+function recoveryBlock(a) {
+  if (a.status !== "isolated") return "";
+  const r = a.recovery;
   if (r && r.held) {
-    return `<div class="meta-row"><span style="color:var(--amber)">operator hold — ${esc(r.hold_reason || "")}</span></div>
-      <div class="op-actions"><button class="op-btn" data-agent="${esc(agent.agent_id)}" onclick="releaseHold(this.dataset.agent, this)">Release hold</button></div>`;
+    return `<div class="recovery warn">Operator hold: ${esc(r.hold_reason || "no reason given")}
+      <button class="btn" data-agent="${esc(a.agent_id)}" onclick="event.stopPropagation(); releaseHold(this.dataset.agent, this)">Release hold</button></div>`;
   }
-  if (!r) {
-    return `<div class="meta-row"><span style="color:var(--text-faint)">recovery status unknown</span></div>`;
-  }
-  if (!r.risk_improving) {
-    return `<div class="meta-row"><span style="color:var(--red)">risk still elevated — no ETA yet</span></div>`;
-  }
-  const eta = Math.max(0, Math.round(r.eta_seconds));
-  return `<div class="meta-row"><span style="color:var(--green)">risk improving — reinstating in ~${eta}s</span></div>`;
+  if (!r) return `<div class="recovery">Recovery status unavailable</div>`;
+  if (!r.risk_improving) return `<div class="recovery crit">Isolated since ${new Date(r.isolated_since).toLocaleTimeString()} · risk still elevated, no ETA yet</div>`;
+  return `<div class="recovery ok">Risk improving · reinstating in about ${Math.max(0, Math.round(r.eta_seconds))}s</div>`;
 }
 
-function renderAgentCard(agent) {
-  const trust = agent.trust;
-  const sec = agent.security;
-  const risk = sec ? sec.combined_risk : null;
-
-  return `
-    <div class="card ${agent.status === 'isolated' ? 'isolated' : ''}">
-      <div class="card-head">
-        <span class="agent-id">${esc(agent.agent_id)}</span>
-        <div class="badges">
-          <span class="badge ${agent.role}">${agent.role}</span>
-          <span class="badge ${agent.status}">${agent.status}</span>
+function renderAgents(agents) {
+  const box = document.getElementById("agent-table");
+  if (!agents.length) { box.innerHTML = `<div class="empty">No agents registered yet. Start mesa_sim to populate the mesh.</div>`; return; }
+  const rows = agents.map(a => {
+    const t = a.trust, risk = a.security ? a.security.combined_risk : null;
+    const hist = trustHistory[a.agent_id] || [];
+    const st = a.status === "active" || a.status === "isolated" ? a.status : "other";
+    const isOpen = openAgent === a.agent_id;
+    const main = `
+      <tr class="agent-row ${isOpen ? "open" : ""}" tabindex="0" data-agent="${esc(a.agent_id)}" aria-expanded="${isOpen}">
+        <td class="agent-cell"><span class="agent-name">${esc(a.agent_id)}</span><span class="role ${esc(a.role)}">${esc(a.role)}</span></td>
+        <td><span class="status ${st}">${esc(a.status)}</span></td>
+        <td><div class="meter"><div class="track"><div class="fill trust" style="width:${t ? t.trust_score * 100 : 0}%"></div></div><span class="v">${t ? pct(t.trust_score) : "—"}</span></div></td>
+        <td><div class="meter"><div class="track"><div class="fill ${riskLevel(risk)}" style="width:${risk ? risk * 100 : 0}%"></div></div><span class="v">${pct(risk)}</span></div></td>
+        <td class="col-forecast">${forecastCell(a)}</td>
+        <td class="col-trend">${spark(hist, 70, 20, a.status === "isolated" ? "var(--crit)" : "var(--accent)") || '<span class="muted">—</span>'}</td>
+        <td class="col-missed num ${a.missed_beats ? "" : "muted"}">${a.missed_beats}</td>
+      </tr>`;
+    if (!isOpen) return main;
+    const an = a.anomaly || {};
+    return main + `
+      <tr class="detail-row"><td colspan="7">
+        <div class="detail-grid">
+          <div><div class="k">Current task</div><div class="v">${esc(a.current_task) || "none"}</div></div>
+          <div><div class="k">Trust evidence α / β</div><div class="v">${t ? fix(t.alpha, 1) + " / " + fix(t.beta, 1) : "—"}</div></div>
+          <div><div class="k">Anomaly model</div><div class="v">${an.trained ? "trained · " + an.sample_count + " samples" : "warming up"}</div></div>
+          <div><div class="k">Forecast ± σ</div><div class="v">${a.forecast && a.forecast.predicted_mean !== undefined ? pct(a.forecast.predicted_mean) + " ± " + fix(a.forecast.predicted_std * 100, 1) + "pt" : "—"}</div></div>
         </div>
-      </div>
-
-      <div class="metric-row">
-        <span class="metric-label">Trust</span>
-        <div class="bar-track"><div class="bar-fill trust" style="width:${trust ? trust.trust_score * 100 : 0}%"></div></div>
-        <span class="metric-value">${trust ? fmtPct(trust.trust_score) : "—"}</span>
-      </div>
-
-      <div class="metric-row">
-        <span class="metric-label">Risk</span>
-        <div class="bar-track"><div class="bar-fill ${riskClass(risk)}" style="width:${risk ? risk * 100 : 0}%"></div></div>
-        <span class="metric-value">${risk !== null && risk !== undefined ? fmtPct(risk) : "—"}</span>
-      </div>
-
-      <div class="metric-row">
-        <span class="metric-label">Forecast</span>
-        <span style="font-size:12px; color:var(--text-dim);">${forecastTrend(agent)}</span>
-      </div>
-
-      <div class="meta-row">
-        <span>task <span class="v">${esc(agent.current_task) || "none"}</span></span>
-        <span>missed <span class="v">${agent.missed_beats}</span></span>
-      </div>
-
-      ${renderRecovery(agent)}
-
-      ${trust && trust.explanation ? `<div class="explanation">${esc(trust.explanation)}</div>` : ""}
-    </div>
-  `;
-}
-
-function renderReviewCard(review) {
-  return `
-    <div class="pair-card persisted">
-      <div class="pair-title">${review.group.map(esc).join(" ↔ ")}</div>
-      <div style="color:var(--amber)">flagged for human review · persisted ${review.windows_persisted} windows · severity ${fmtNum(review.group_severity, 2)}</div>
-      <div style="color:var(--text-faint); font-size:11px; margin-top:4px;">never auto-isolated on collusion alone — an operator decides</div>
-      <div class="op-actions">
-        <button class="op-btn approve" onclick="decideReview(${review.id}, 'approve', this)">Approve · isolate group</button>
-        <button class="op-btn dismiss" onclick="decideReview(${review.id}, 'dismiss', this)">Dismiss</button>
-      </div>
-    </div>
-  `;
-}
-
-function renderCollusion(collusion) {
-  const persistedPairs = (collusion.pairs || []).filter(p => p.consecutive_hits > 0 || p.persisted);
-  const reviews = collusion.pending_reviews || [];
-  if (persistedPairs.length === 0 && reviews.length === 0) {
-    document.getElementById("collusion-panel").innerHTML = `<div class="empty-state">No elevated pairs right now.</div>`;
-    return;
-  }
-  const reviewCards = reviews.map(renderReviewCard).join("");
-  const pairCards = persistedPairs.map(p => {
-    const scores = p.scores || {};
-    const tags = Object.entries(scores).map(([k, v]) => {
-      const elevated = v > 0.5;
-      return `<span class="signal-tag ${elevated ? 'elevated' : ''}">${k.replace(/_/g,' ')}: ${fmtNum(v, 2)}</span>`;
-    }).join("");
-    return `
-      <div class="pair-card ${p.persisted ? 'persisted' : ''}">
-        <div class="pair-title">${esc(p.pair[0])} ↔ ${esc(p.pair[1])}</div>
-        <div style="color:var(--text-faint)">consecutive windows: ${p.consecutive_hits}${p.persisted ? " · <span style='color:var(--amber)'>persisted</span>" : ""}</div>
-        <div class="signal-tags">${tags}</div>
-      </div>
-    `;
+        ${t && t.explanation ? `<div class="explain">${esc(t.explanation)}</div>` : ""}
+        ${recoveryBlock(a)}
+      </td></tr>`;
   }).join("");
-  const reviewSection = reviewCards
-    ? `<div style="color:var(--text-faint); font-size:11px; margin-bottom:6px;">PENDING HUMAN REVIEW</div><div class="collusion-grid">${reviewCards}</div>`
-    : "";
-  document.getElementById("collusion-panel").innerHTML = `${reviewSection}<div class="collusion-grid">${pairCards}</div>`;
+  box.innerHTML = `<table aria-label="Agents">
+    <thead><tr><th>Agent</th><th>Status</th><th>Trust</th><th>Risk</th><th class="col-forecast">Forecast</th><th class="col-trend">Trend</th><th class="col-missed">Missed</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+  box.querySelectorAll("tr.agent-row").forEach(tr => {
+    const toggle = () => { openAgent = openAgent === tr.dataset.agent ? null : tr.dataset.agent; renderAgents(lastData.agents); };
+    tr.addEventListener("click", toggle);
+    tr.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
+  });
 }
 
-function renderFederatedModel(label, m) {
-  const last = (m.rounds || [])[m.rounds.length - 1];
-  return `
-    <div class="fed-card">
-      <div class="fed-stat"><div class="label">${label} Version</div><div class="value">${m.version}</div></div>
-      <div class="fed-stat"><div class="label">${label} Best Error</div><div class="value">${fmtNum(m.best_error, 4)}</div></div>
-      <div class="fed-stat"><div class="label">${label} Last Round</div><div class="value" style="color:${last && last.accepted ? 'var(--green)' : 'var(--red)'}">${last ? (last.accepted ? "accepted" : "rejected") : "—"}</div></div>
-    </div>
-  `;
+// ------------------------------------------------------------ incidents
+function incidentBody(i) {
+  const inc = incidentCache[i.id];
+  if (!inc) return `<div class="inc-body"><div class="skeleton" style="width:60%"></div></div>`;
+  if (inc.error) return `<div class="inc-body"><div class="muted">Could not load this incident. It will retry on the next refresh.</div></div>`;
+  const r = inc.report || {}, ev = inc.evidence || {};
+  const cited = (r.evidence_ids || []).map(id => `<li><code title="${esc(id)}">${esc(id)}</code><span>${esc((ev[id] || {}).text || "")}</span></li>`).join("");
+  const kb = (r.knowledge_refs || []).map(id => `<li><code title="${esc(id)}">${esc(id)}</code><span>${esc((ev[id] || {}).title || "")}</span></li>`).join("");
+  const ruled = (r.rejected_hypotheses || []).map(c => `<span class="tag">${esc(c.replace(/_/g, " "))}</span>`).join("");
+  const s = inc.stats || i.stats;
+  return `<div class="inc-body">
+    ${i.summary ? `<p class="inc-summary">${esc(i.summary)}</p>` : ""}
+    ${cited ? `<div class="inc-section">Cited evidence</div><ul class="ev">${cited}</ul>` : ""}
+    ${ruled ? `<div class="inc-section">Ruled out</div><div class="tags">${ruled}</div>` : ""}
+    ${kb ? `<div class="inc-section">Runbooks and past incidents used</div><ul class="ev">${kb}</ul>` : ""}
+    ${r.proposed_cause && r.proposed_cause !== r.root_cause ? `<div class="downgrade">The investigator proposed ${esc(r.proposed_cause.replace(/_/g, " "))}; validation downgraded it.</div>` : ""}
+    ${s ? `<div class="inc-stats">${esc(s.mode)}${s.model ? " · " + esc(s.model) : ""} · ${fix(s.seconds, 1)}s · ${s.tool_calls} tool calls · ${s.llm_calls} LLM calls · ${(s.prompt_tokens || 0) + (s.completion_tokens || 0)} tokens</div>` : ""}
+  </div>`;
 }
 
-function renderFederated(fed) {
-  if (!fed) {
-    document.getElementById("fed-panel").innerHTML = `<div class="empty-state">No aggregation rounds yet.</div>`;
-    return;
+async function loadIncident(id) {
+  try {
+    const res = await fetch(`/api/incidents/${encodeURIComponent(id)}`);
+    if (!res.ok) throw new Error(res.status);
+    incidentCache[id] = await res.json();
+  } catch (e) {
+    incidentCache[id] = { error: true };
   }
-  document.getElementById("fed-panel").innerHTML = `
-    ${renderFederatedModel("Autoencoder", fed.autoencoder)}
-    ${renderFederatedModel("GRU", fed.gru)}
-    <div class="fed-card">
-      <div class="fed-stat"><div class="label">Validation Samples</div><div class="value">${fed.validation_buffer_size}</div></div>
-    </div>
-  `;
+  renderIncidents(lastData.incidents);
 }
 
+function renderIncidents(list) {
+  const el = document.getElementById("incident-panel");
+  if (!list || !list.length) { el.innerHTML = `<div class="empty">No incidents. The detective opens one when the mesh flags an agent.</div>`; return; }
+  el.innerHTML = list.map(i => {
+    const done = i.status === "reported" || i.status === "failed";
+    const cause = done ? (i.root_cause || "unknown") : "pending";
+    const label = done ? cause.replace(/_/g, " ") : i.status;
+    const isOpen = openIncidents.has(i.id) && done;
+    const conf = i.confidence != null && done
+      ? `<span class="conf"><span class="track"><span class="fill" style="width:${i.confidence * 100}%"></span></span>${fix(i.confidence, 2)}</span>` : "";
+    return `<div class="inc ${isOpen ? "open" : ""}">
+      <button class="inc-head" data-id="${esc(i.id)}" ${done ? "" : "disabled"} aria-expanded="${isOpen}">
+        <span class="cause ${esc(cause)}">${esc(label)}</span>
+        <span class="inc-agents">${i.agent_ids.map(esc).join(", ")}</span>
+        <span class="inc-when">${ago(i.opened_at)} ago</span>
+        <span class="inc-sub"><span class="num">${i.signal_count} signals</span>${conf}${i.stats ? `<span>${fix(i.stats.seconds, 0)}s</span>` : ""}</span>
+      </button>
+      ${isOpen ? incidentBody(i) : ""}
+    </div>`;
+  }).join("");
+  el.querySelectorAll("button.inc-head:not([disabled])").forEach(b => b.addEventListener("click", () => {
+    const id = b.dataset.id;
+    if (openIncidents.has(id)) openIncidents.delete(id);
+    else { openIncidents.add(id); if (!incidentCache[id] || incidentCache[id].error) loadIncident(id); }
+    renderIncidents(lastData.incidents);
+  }));
+}
+
+// ------------------------------------------------------------ collusion
+function renderCollusion(collusion) {
+  const reviews = collusion.pending_reviews || [];
+  const pairs = (collusion.pairs || []).filter(p => p.consecutive_hits > 0 || p.persisted);
+  const el = document.getElementById("collusion-panel");
+  if (!reviews.length && !pairs.length) { el.innerHTML = `<div class="empty">No agent pairs are moving in lock-step right now.</div>`; return; }
+  const reviewHtml = reviews.map(r => `
+    <div class="review">
+      <div class="pair">${r.group.map(esc).join(" ↔ ")}</div>
+      <div class="why">Persisted ${r.windows_persisted} windows · severity ${fix(r.group_severity, 2)}</div>
+      <div class="actions">
+        <button class="btn danger" onclick="decideReview(${Number(r.id)}, 'approve', this)">Isolate group</button>
+        <button class="btn quiet" onclick="decideReview(${Number(r.id)}, 'dismiss', this)">Dismiss</button>
+      </div>
+    </div>`).join("");
+  const pairRows = pairs.map(p => {
+    const tags = Object.entries(p.scores || {}).map(([k, v]) => `<span class="tag ${v > 0.5 ? "hot" : ""}">${esc(k.replace(/_/g, " "))} ${fix(v, 2)}</span>`).join("");
+    return `<tr><td class="pair">${esc(p.pair[0])} ↔ ${esc(p.pair[1])}</td>
+      <td class="num">${p.consecutive_hits}${p.persisted ? ' <span class="tag hot">persisted</span>' : ""}</td>
+      <td><div class="tags">${tags}</div></td></tr>`;
+  }).join("");
+  el.innerHTML = `${reviewHtml ? `<div class="panel-body pad">${reviewHtml}</div>` : ""}
+    ${pairRows ? `<table class="pairs"><thead><tr><th>Pair</th><th>Windows</th><th>Signals</th></tr></thead><tbody>${pairRows}</tbody></table>` : ""}`;
+}
+
+// ------------------------------------------------------------ decisions
 function renderDecisions(decisions) {
-  if (!decisions || decisions.length === 0) {
-    document.getElementById("decision-feed").innerHTML = `<div class="empty-state">No decisions yet.</div>`;
-    return;
-  }
-  document.getElementById("decision-feed").innerHTML = decisions.map(d => `
-    <div class="feed-item">
-      <span class="time">${timeAgo(d.ts)}</span>
-      <span class="action-pill ${d.action}">${d.action.replace(/_/g,' ')}</span>
-      <span class="agent">${esc(d.agent_id)}</span>
-      <span class="rule">${esc(d.rule)}</span>
-    </div>
-  `).join("");
+  const el = document.getElementById("decision-feed");
+  if (!decisions || !decisions.length) { el.innerHTML = `<div class="empty">No decisions yet.</div>`; return; }
+  el.innerHTML = `<table class="decisions"><thead><tr><th>When</th><th>Action</th><th>Agent</th><th>Rule</th></tr></thead><tbody>
+    ${decisions.map(d => `<tr>
+      <td class="num muted">${ago(d.ts)}</td>
+      <td><span class="act ${esc(d.action)}">${esc(d.action.replace(/_/g, " "))}</span></td>
+      <td class="who">${esc(d.agent_id)}</td>
+      <td class="rule" title="${esc(d.rule)}">${esc(d.rule)}</td></tr>`).join("")}
+  </tbody></table>`;
 }
 
+// ------------------------------------------------------------ federated
+function fedModel(name, m) {
+  const last = (m.rounds || [])[m.rounds.length - 1];
+  return `<div><div class="name">${name}</div><dl>
+    <dt>Version</dt><dd>${m.version}</dd>
+    <dt>Best validated error</dt><dd>${fix(m.best_error, 4)}</dd>
+    <dt>Last round</dt><dd class="${last ? (last.accepted ? "ok" : "crit") : ""}">${last ? (last.accepted ? "accepted" : "rejected") + " · " + last.clients.length + " clients" : "—"}</dd>
+  </dl></div>`;
+}
+function renderFederated(fed) {
+  const el = document.getElementById("fed-panel");
+  if (!fed) { el.innerHTML = `<div class="empty">No aggregation rounds yet. The first round runs once agents have trained local models.</div>`; return; }
+  el.innerHTML = `<div class="fed">${fedModel("Autoencoder", fed.autoencoder)}${fedModel("GRU forecaster", fed.gru)}
+    <div><div class="name">Validation</div><dl><dt>Held-out samples</dt><dd>${fed.validation_buffer_size}</dd></dl></div></div>`;
+}
+
+// ------------------------------------------------------------ operator actions
 function operatorName() {
   let name = localStorage.getItem("operator");
   if (!name) {
@@ -493,111 +580,60 @@ function operatorName() {
   }
   return name;
 }
-
 async function postAction(url, body, btn) {
   btn.disabled = true;
   try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      alert("Action failed: " + (err.detail || err.error || res.status));
+      toast("Action failed: " + (err.detail || err.error || res.status));
     }
+  } catch (e) {
+    toast("Action failed: the dashboard could not reach the service.");
   } finally {
     btn.disabled = false;
     refresh();
   }
 }
-
 function decideReview(id, decision, btn) {
   const operator = operatorName();
   if (!operator) return;
-  const verb = decision === "approve" ? "Approve and ISOLATE this group (operator hold)" : "Dismiss this review";
+  const verb = decision === "approve" ? "Isolate this group under an operator hold" : "Dismiss this review";
   if (!confirm(verb + "?")) return;
   const note = prompt("Optional note:") || null;
   postAction(`/api/reviews/${id}/${decision}`, { operator, note }, btn);
 }
-
 function releaseHold(agentId, btn) {
   if (!confirm(`Release the operator hold and reinstate ${agentId}?`)) return;
   postAction(`/api/isolated/${encodeURIComponent(agentId)}/release`, null, btn);
 }
 
-function renderIncidents(list) {
-  const el = document.getElementById("incident-panel");
-  if (!list || list.length === 0) {
-    el.innerHTML = `<div class="empty-state">No incidents yet.</div>`;
-    return;
-  }
-  const open = new Set([...el.querySelectorAll("details[open]")].map(d => d.dataset.id));
-  el.innerHTML = list.map(i => {
-    const cause = i.root_cause || "pending";
-    const conf = i.confidence != null ? ` · confidence ${fmtNum(i.confidence, 2)}` : "";
-    const st = i.stats ? ` · ${esc(i.stats.mode)} · ${fmtNum(i.stats.seconds, 1)}s` : "";
-    return `
-      <div class="incident">
-        <div class="head">
-          <span class="cause ${esc(cause)}">${esc(cause.replace(/_/g, " "))}</span>
-          <span class="agents">${i.agent_ids.map(esc).join(", ")}</span>
-          <span class="meta">${esc(i.status)} · opened ${timeAgo(i.opened_at)} · ${i.signal_count} signals${conf}${st}</span>
-        </div>
-        ${i.summary ? `<div class="summary">${esc(i.summary)}</div>` : ""}
-        ${i.status === "reported" || i.status === "failed" ? `
-        <details data-id="${esc(i.id)}" ${open.has(i.id) ? "open" : ""} ontoggle="loadIncident(this)">
-          <summary>evidence &amp; reasoning</summary><div class="detail">loading…</div>
-        </details>` : ""}
-      </div>`;
-  }).join("");
-  el.querySelectorAll("details[open]").forEach(loadIncident);
-}
-
-async function loadIncident(d) {
-  if (!d.open) return;
-  const box = d.querySelector(".detail");
-  try {
-    const res = await fetch(`/api/incidents/${encodeURIComponent(d.dataset.id)}`);
-    const inc = await res.json();
-    const r = inc.report || {};
-    const ev = inc.evidence || {};
-    const cited = (r.evidence_ids || []).map(id => `<li><code>${esc(id)}</code> ${esc((ev[id] || {}).text || "")}</li>`).join("");
-    const kb = (r.knowledge_refs || []).map(id => `<li><code>${esc(id)}</code> ${esc((ev[id] || {}).title || "")}</li>`).join("");
-    const problems = (r.problems || []).map(p => `<li>${esc(p)}</li>`).join("");
-    box.innerHTML = `
-      ${cited ? `<div class="meta">cited evidence</div><ul>${cited}</ul>` : ""}
-      ${r.rejected_hypotheses && r.rejected_hypotheses.length ? `<div class="meta">ruled out: ${r.rejected_hypotheses.map(esc).join(", ")}</div>` : ""}
-      ${kb ? `<div class="meta">knowledge used</div><ul>${kb}</ul>` : ""}
-      ${r.proposed_cause && r.proposed_cause !== r.root_cause ? `<div class="meta">investigator proposed ${esc(r.proposed_cause)}; downgraded by validation</div>` : ""}
-      ${problems ? `<ul>${problems}</ul>` : ""}`;
-  } catch (e) {
-    box.textContent = "could not load incident";
-  }
-}
-
+// ------------------------------------------------------------ refresh loop
+let lastData = { agents: [], incidents: [] };
 async function refresh() {
+  const status = document.getElementById("status-line");
   try {
     const res = await fetch("/api/overview");
+    if (!res.ok) throw new Error(res.status);
     const data = await res.json();
-
-    renderStats(data.summary);
-
-    document.getElementById("agent-grid").innerHTML = data.agents.length
-      ? data.agents.map(renderAgentCard).join("")
-      : `<div class="empty-state">No agents registered yet.</div>`;
-
-    renderCollusion(data.collusion);
-    renderFederated(data.federated);
-    renderDecisions(data.recent_decisions);
+    lastData = data;
+    for (const a of data.agents) if (a.trust) push(trustHistory[a.agent_id] = trustHistory[a.agent_id] || [], a.trust.trust_score);
+    if (data.summary.avg_trust != null) push(avgHistory, data.summary.avg_trust);
+    const reviews = (data.collusion && data.collusion.pending_reviews) || [];
+    renderHealth(data.summary, data.incidents || [], reviews);
+    renderKpis(data.summary, data.incidents || [], reviews);
+    renderAgents(data.agents);
     renderIncidents(data.incidents);
-
-    document.getElementById("status-line").textContent = "updated " + new Date().toLocaleTimeString();
+    renderCollusion(data.collusion);
+    renderDecisions(data.recent_decisions);
+    renderFederated(data.federated);
+    status.textContent = "updated " + new Date().toLocaleTimeString();
+    status.classList.remove("lost");
   } catch (e) {
-    document.getElementById("status-line").textContent = "connection lost — retrying…";
+    status.textContent = "connection lost · retrying";
+    status.classList.add("lost");
   }
 }
-
 refresh();
 setInterval(refresh, REFRESH_MS);
 </script>
