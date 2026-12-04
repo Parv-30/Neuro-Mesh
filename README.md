@@ -225,6 +225,8 @@ each milestone added, what broke along the way, and how it got fixed.
 
 ## Known limitations
 
+**Open issues and what to fix next are listed in [KNOWN_ISSUES.md](KNOWN_ISSUES.md)** (most important: the anomaly detector drifts into isolating healthy agents after about an hour of live running).
+
 - **Simulated world**: every fault, dependency and collusion pattern comes
   from `mesa_sim`. Scores in `benchmark/ml_scorecard.txt` are measured on
   that simulator, not on production traffic.

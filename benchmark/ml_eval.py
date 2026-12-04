@@ -290,7 +290,7 @@ def run_anomaly(tr: AgentTrace, legacy: bool = False) -> AnomalyResult:
             ae_flag = err > thr
             if_flag = isolation_forest.is_anomalous(iso, v)
             if legacy:
-                raw = iso.decision_function([v])[0]
+                raw = iso.decision_function([isolation_forest.project(v)])[0]
                 risk, confirmed = max(min(1.0, err / thr), 1.0 / (1.0 + 2.718281828 ** (raw * 10))), False
             else:
                 risk = max(autoencoder.normalize_for_fusion(err, thr), isolation_forest.normalize_for_fusion(iso, v))

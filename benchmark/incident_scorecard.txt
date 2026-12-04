@@ -1,0 +1,43 @@
+confidence floor 0.75 (tuned on 15 tune-split llm_rag cases)
+
+mode        n  accuracy  conf.wrong  unknown  errors  median s  tokens/case  cost $
+rules      35        6%          0%     100%       0       0.0            0    0.00
+llm        35       51%          0%      54%      13      52.8         4866    0.00
+llm_rag    35       91%          0%      14%       0      45.9         7398    0.00
+
+per case (test split):
+  test-slow_dependency-1                     expected slow_dependency rules=unknown        *  llm=slow_dependency  llm_rag=slow_dependency
+  test-slow_dependency-2                     expected slow_dependency rules=unknown        *  llm=slow_dependency  llm_rag=slow_dependency
+  test-slow_dependency-3                     expected slow_dependency rules=unknown        *  llm=slow_dependency  llm_rag=slow_dependency
+  test-slow_dependency-4                     expected slow_dependency rules=unknown        *  llm=slow_dependency  llm_rag=slow_dependency
+  test-slow_dependency-5                     expected slow_dependency rules=unknown        *  llm=slow_dependency  llm_rag=slow_dependency
+  test-memory_leak-1                         expected memory_leak     rules=unknown        *  llm=unknown        *  llm_rag=unknown        *
+  test-memory_leak-2                         expected memory_leak     rules=unknown        *  llm=unknown        *  llm_rag=unknown        *
+  test-memory_leak-3                         expected memory_leak     rules=unknown        *  llm=unknown        *  llm_rag=memory_leak    
+  test-memory_leak-4                         expected memory_leak     rules=unknown        *  llm=unknown        *  llm_rag=memory_leak    
+  test-memory_leak-5                         expected memory_leak     rules=unknown        *  llm=unknown        *  llm_rag=memory_leak    
+  test-bad_config-1                          expected bad_config      rules=unknown        *  llm=unknown        *  llm_rag=bad_config     
+  test-bad_config-2                          expected bad_config      rules=unknown        *  llm=bad_config       llm_rag=bad_config     
+  test-bad_config-3                          expected bad_config      rules=unknown        *  llm=unknown        *  llm_rag=bad_config     
+  test-bad_config-4                          expected bad_config      rules=unknown        *  llm=unknown        *  llm_rag=bad_config     
+  test-bad_config-5                          expected bad_config      rules=unknown        *  llm=bad_config       llm_rag=bad_config     
+  test-message_flood-1                       expected message_flood   rules=unknown        *  llm=unknown        *  llm_rag=message_flood  
+  test-message_flood-2                       expected message_flood   rules=unknown        *  llm=unknown        *  llm_rag=message_flood  
+  test-message_flood-3                       expected message_flood   rules=unknown        *  llm=message_flood    llm_rag=message_flood  
+  test-message_flood-4                       expected message_flood   rules=unknown        *  llm=unknown        *  llm_rag=message_flood  
+  test-message_flood-5                       expected message_flood   rules=unknown        *  llm=message_flood    llm_rag=message_flood  
+  test-silent_crash-1                        expected silent_crash    rules=unknown        *  llm=unknown        *  llm_rag=silent_crash   
+  test-silent_crash-2                        expected silent_crash    rules=unknown        *  llm=unknown        *  llm_rag=silent_crash   
+  test-silent_crash-3                        expected silent_crash    rules=unknown        *  llm=silent_crash     llm_rag=silent_crash   
+  test-silent_crash-4                        expected silent_crash    rules=unknown        *  llm=unknown        *  llm_rag=silent_crash   
+  test-silent_crash-5                        expected silent_crash    rules=unknown        *  llm=silent_crash     llm_rag=silent_crash   
+  test-collusion-1                           expected collusion       rules=unknown        *  llm=collusion        llm_rag=collusion      
+  test-collusion-2                           expected collusion       rules=unknown        *  llm=collusion        llm_rag=collusion      
+  test-collusion-3                           expected collusion       rules=unknown        *  llm=collusion        llm_rag=collusion      
+  test-collusion-4                           expected collusion       rules=unknown        *  llm=collusion        llm_rag=collusion      
+  test-collusion-5                           expected collusion       rules=unknown        *  llm=collusion        llm_rag=collusion      
+  test-false-alarm                           expected no_fault        rules=unknown        *  llm=unknown        *  llm_rag=no_fault       
+  test-false-alarm-after-deploy              expected no_fault        rules=unknown        *  llm=unknown        *  llm_rag=no_fault       
+  test-harmless-config-on-flagged-agent      expected no_fault        rules=unknown        *  llm=unknown        *  llm_rag=unknown        *
+  test-generic-degradation                   expected unknown         rules=unknown          llm=unknown          llm_rag=unknown        
+  test-generic-degradation-leader            expected unknown         rules=unknown          llm=unknown          llm_rag=unknown        
