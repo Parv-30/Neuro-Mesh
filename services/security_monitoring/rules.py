@@ -46,8 +46,11 @@ ALLOWED_TRANSITIONS: dict[str | None, set[str]] = {
     "assigned": {"in_progress", "complete", "failed"},
     "in_progress": {"complete", "failed"},
     "complete": set(),
-    "failed": set(),
+    # a failed task may be retried (and then succeed); only "complete" is terminal
+    "failed": {"assigned", "in_progress", "complete"},
 }
+MESSAGE_HASH_HISTORY_S = REPLAY_WINDOW_S  # older hashes can't trigger replay_attack anyway
+TASK_OUTCOME_HISTORY_CAP = 200
 
 RECENCY_WINDOW_S = 60.0
 SECURITY_SCORE_CAP = 10.0
@@ -137,10 +140,28 @@ def check_task_contradiction(prior_outcome: str | None, new_outcome: str) -> boo
 
 
 def check_impossible_transition(prev_state: str | None, new_state: str | None) -> bool:
-    """A task_state jump that violates ALLOWED_TRANSITIONS (ML doc §6)."""
-    if new_state is None:
+    """A task_state jump that violates ALLOWED_TRANSITIONS (ML doc §6).
+
+    The caller passes the previous state OF THE SAME TASK (None when the
+    agent moved to a new task) -- tracking it per agent made "complete" on
+    one task followed by anything on the next task look impossible.
+    Re-reporting the same state is not a transition.
+    """
+    if new_state is None or new_state == prev_state:
         return False
     return new_state not in ALLOWED_TRANSITIONS.get(prev_state, set())
+
+
+def prune_message_hashes(hashes: dict[str, str], now: datetime) -> dict[str, str]:
+    """Drop hashes too old to ever trigger replay_attack (was unbounded)."""
+    cutoff = now - timedelta(seconds=MESSAGE_HASH_HISTORY_S)
+    return {h: ts for h, ts in hashes.items() if datetime.fromisoformat(ts) >= cutoff}
+
+
+def cap_task_outcomes(outcomes: dict[str, str]) -> dict[str, str]:
+    """Keep the most recent task outcomes only (dicts keep insertion order)."""
+    items = list(outcomes.items())[-TASK_OUTCOME_HISTORY_CAP:]
+    return dict(items)
 
 
 @dataclass

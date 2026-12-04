@@ -5,6 +5,7 @@ module so the math is unit-testable without a live event bus/DB.
 from dataclasses import dataclass
 from pathlib import Path
 
+import math
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -74,10 +75,25 @@ def build_windows(buffer: list[list[float]], seq_len: int = SEQUENCE_LENGTH, k: 
     return X, y
 
 
+def laplace_nll(mean: torch.Tensor, std: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """Laplace negative log-likelihood, with std = sqrt(2) * scale.
+
+    Trust is flat most of the time and drops occasionally. A Gaussian loss
+    learns the conditional MEAN, which those rare drops drag downward, so
+    on ordinary ticks it forecasts a small decline that never comes and
+    loses to "trust stays the same". A Laplace loss learns the conditional
+    MEDIAN instead: it stays put on flat stretches and still moves when the
+    recent window shows a decline. Measured on the scorecard, it beats
+    persistence on both MAE and RMSE and gives better-calibrated intervals.
+    """
+    b = std / math.sqrt(2.0)
+    return (torch.log(2.0 * b) + (mean - y).abs() / b).mean()
+
+
 def _nll_step(model: GRUForecaster, optimizer: torch.optim.Optimizer, X: torch.Tensor, y: torch.Tensor) -> float:
     optimizer.zero_grad()
     mean, std = model(X)
-    loss = F.gaussian_nll_loss(mean, y, std**2, full=True)
+    loss = laplace_nll(mean, std, y)
     loss.backward()
     optimizer.step()
     return loss.item()
@@ -91,7 +107,7 @@ def _nll_step(model: GRUForecaster, optimizer: torch.optim.Optimizer, X: torch.T
 #     each agent then adapts it gently to its own data.
 PRETRAINED_PATH = Path(__file__).resolve().parent / "pretrained_gru.pt"
 SHARED_INIT_SEED = 11
-LOCAL_ADAPT_EPOCHS = 30
+LOCAL_ADAPT_EPOCHS = 5
 LOCAL_ADAPT_LR = 1e-3
 
 
@@ -136,10 +152,13 @@ def train(buffer: list[list[float]], epochs: int | None = None, lr: float | None
     return _fit(new_model(), X_list, y_list, epochs, lr)
 
 
-def pretrain(sequences: list[list[list[float]]], epochs: int = 150, lr: float = 3e-3) -> GRUForecaster:
+def pretrain(
+    sequences: list[list[list[float]]], epochs: int = 150, lr: float = 3e-3, shuffle_seed: int = 0
+) -> GRUForecaster:
     """Offline pretraining on many simulated agent histories (healthy and
     faulty) -- see pretrain.py. Starts from the seeded init, not from an
-    existing pretrained file."""
+    existing pretrained file. shuffle_seed fixes the mini-batch order so a
+    run is reproducible."""
     X_list, y_list = [], []
     for seq in sequences:
         a, b = build_windows(seq)
@@ -148,7 +167,8 @@ def pretrain(sequences: list[list[list[float]]], epochs: int = 150, lr: float = 
     with torch.random.fork_rng():
         torch.manual_seed(SHARED_INIT_SEED)
         model = GRUForecaster()
-    return _fit(model, X_list, y_list, epochs, lr, batch_size=256)
+        torch.manual_seed(shuffle_seed)
+        return _fit(model, X_list, y_list, epochs, lr, batch_size=256)
 
 
 def fine_tune(

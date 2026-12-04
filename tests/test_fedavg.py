@@ -100,3 +100,22 @@ def test_gru_evaluate_returns_a_float_error():
     mae = model_gru.evaluate(m, buffer)
     assert isinstance(mae, float)
     assert mae >= 0.0
+
+
+def test_fedavg_weights_by_sample_count():
+    merged = fedavg.fedavg([{"w": [0.0]}, {"w": [1.0]}], sample_counts=[1, 3])
+    assert merged["w"] == [0.75]
+
+
+def test_fedavg_rejects_bad_sample_counts():
+    with pytest.raises(ValueError):
+        fedavg.fedavg([{"w": [0.0]}, {"w": [1.0]}], sample_counts=[1])
+    with pytest.raises(ValueError):
+        fedavg.fedavg([{"w": [0.0]}, {"w": [1.0]}], sample_counts=[0, 0])
+
+
+def test_parse_export_new_and_legacy_shapes():
+    ids, sds, counts = fedavg.parse_export({"b": {"state_dict": {"w": [1.0]}, "samples": 7}, "a": {"state_dict": {"w": [0.0]}, "samples": 3}})
+    assert ids == ["a", "b"] and counts == [3, 7] and sds[0] == {"w": [0.0]}
+    ids, sds, counts = fedavg.parse_export({"a": {"w": [0.0]}})
+    assert ids == ["a"] and counts is None and sds == [{"w": [0.0]}]

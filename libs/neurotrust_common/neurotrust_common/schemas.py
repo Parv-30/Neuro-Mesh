@@ -30,6 +30,8 @@ class AgentHeartbeat(BaseModel):
     sender_id: str | None = None
     message_hash: str | None = None
     task_state: Literal["assigned", "in_progress", "complete", "failed"] | None = None
+    # which task task_state refers to, so transitions are checked per task
+    task_id: str | None = None
     ts: datetime = Field(default_factory=_utcnow)
 
 
@@ -166,6 +168,33 @@ class CollusionFlag(BaseModel):
     group_severity: float
     pair_scores: dict[str, CollusionSignalScores]  # "agent_a|agent_b" -> per-signal scores
     windows_persisted: int
+    ts: datetime = Field(default_factory=_utcnow)
+
+
+class TaskGraph(BaseModel):
+    """Who depends on whose output. Linked agents legitimately correlate
+    (an upstream failure knocks on downstream), so collusion_detection
+    subtracts a dependency baseline for them instead of flagging it."""
+
+    routing_key: ClassVar[str] = "task.graph"
+
+    edges: list[tuple[str, str]]  # (upstream agent_id, downstream agent_id)
+    ts: datetime = Field(default_factory=_utcnow)
+
+
+class CollusionReviewDecided(BaseModel):
+    """An operator approved or dismissed a collusion review. Approval is the
+    only path by which collusion can lead to isolation -- and it is a human
+    decision, routed through decision_engine like every other action."""
+
+    routing_key: ClassVar[str] = "collusion.review_decided"
+
+    review_id: int
+    group: list[str]
+    roles: dict[str, Role]
+    decision: Literal["approve", "dismiss"]
+    operator: str
+    note: str | None = None
     ts: datetime = Field(default_factory=_utcnow)
 
 

@@ -98,13 +98,17 @@ One RabbitMQ topic exchange (`neurotrust.events`), one durable queue per
 | `security.risk_update` | `security_monitoring` | `decision_engine`, `trust_prediction`, `anomaly_detection`, `agent_isolation` |
 | `collusion.flag` | `collusion_detection` | `decision_engine` |
 | `decision.action` | `decision_engine`, `agent_isolation` (reused) | `leader_reassignment`, `task_redistribution`, `agent_isolation` |
+| `risk.final_signal` | `decision_engine` | (dashboard / any consumer of the fused view) |
+| `collusion.review_decided` | `collusion_detection` (operator action) | `decision_engine` |
+| `task.graph` | `mesa_sim` | `collusion_detection` |
+| `agent.role_change_requested`, `agent.task_change_requested`, `agent.isolation_requested`, `agent.reinstate_requested` | `leader_reassignment`, `task_redistribution`, `agent_isolation` | `agent_registry` |
 
-`federated_learning` and `anomaly_detection` also talk directly over HTTP
-(`GET /models/export`, `POST /models/import_federated`) since weight
-transfer isn't a streaming signal — it's a discrete, occasional pull/push.
-`leader_reassignment`, `task_redistribution`, and `agent_isolation` call
-`agent_registry`'s HTTP API for the same reason: a role/status/task change
-is a synchronous state mutation, not a stream.
+`federated_learning` also talks to `anomaly_detection` and `trust_forecast`
+directly over HTTP (`GET /models/export`, `POST /models/import_federated`)
+since weight transfer isn't a streaming signal — it's a discrete, occasional
+pull/push. State *changes* (role, task, isolation, reinstatement) go over
+the bus as `agent.*_requested` events; only read-only lookups (candidate
+lists, current agent state) use `agent_registry`'s HTTP API.
 
 ## Services
 
@@ -127,8 +131,9 @@ model consumes: `task_completion_rate`, `avg_response_latency`,
 `comms_frequency`, `resource_utilization`, `bayesian_trust_score`,
 `bayesian_confidence`, `role_flag`. Latency and resource usage are
 normalized via a **z-score run through a logistic squash** against each
-agent's own rolling history — not min-max (see [Build history](#build-history--design-decisions)
-for why that mattered).
+agent's own history — not min-max — and against a **lagged baseline** that
+leaves out the most recent 20 samples, so a sustained fault stays visible
+instead of becoming the new "normal" within minutes (see [Build history](#build-history--design-decisions)).
 
 ### Trust models
 
@@ -139,15 +144,34 @@ evidence with severity-weighted increments (missed heartbeat=1.0,
 failed task=3.0, security-flagged=5.0). `trust_score = α/(α+β)`, with a
 one-sentence plain-English explanation generated from the same counters.
 Leaders are held to a stricter threshold (0.65) than workers (0.45) — a
-bad leader affects the whole team.
+bad leader affects the whole team. The decision engine acts on the whole
+posterior, not just its mean: a threshold counts as breached only when
+P(trust < threshold | Beta(α, β)) ≥ 0.98 for a leader (demotion is
+disruptive) or ≥ 0.70 for a worker, and only once α+β ≥ 8. Comparing the
+mean alone demoted healthy leaders ~9 times an hour in the simulator —
+every agent *starts* at 0.5, below the leader bar, and one weighted
+failure dips a healthy agent under it — while a faulty agent's posterior
+sits far below either bar, so it is still caught (scorecard section A).
 
 **`trust_forecast`** (Model B — GRU) — two-layer GRU (64→32 units) over a
 20-timestep window of the same 7-dim feature vector, with two output heads
-(sigmoid mean, softplus std) trained on a Gaussian NLL loss. Predicts
-trust one step ahead, with a genuine confidence interval — the decision
-engine only acts on a forecast when `1/predicted_std` clears a minimum
-confidence bar. Fine-tunes online every 100 new timesteps at a low
-learning rate instead of full retraining.
+trained on a **Laplace** negative log-likelihood. The mean head predicts
+the **change** in trust from the window's last value (residual
+forecasting), **30 seconds ahead** (K=6), with a genuine uncertainty
+estimate. Laplace rather than Gaussian because trust is flat most of the
+time and drops occasionally: a Gaussian loss learns the conditional mean,
+which those rare drops drag down, so it forecast small declines that
+never came and lost to "trust stays the same"; the Laplace loss learns the
+median and beats that baseline. Every agent's model starts from weights
+**pretrained offline on simulated runs that include faults**
+(`pretrain.py`, `pretrained_gru.pt`; 36 runs, best of 3 seeded restarts
+on held-out validation runs) — a model that has only seen one agent's
+healthy history has never seen a decline and cannot forecast one — then
+adapts lightly (5 epochs) to its own data and fine-tunes every 100 new
+timesteps. The decision engine acts on a forecast only when the forecast
+itself is confident the threshold will be crossed (Laplace CDF, same
+per-role confidence as the reactive rule); this predictive path catches a
+faulty agent in a median ~20s, earlier than any other detector.
 
 ### Security & anomaly
 
@@ -158,25 +182,30 @@ cross-validation** (not a literal train-set threshold — see below) so
 generalization error. Complemented by a per-agent **Isolation Forest**
 (scikit-learn, named in the original tool list but unused until this
 addition) specifically because it's strong exactly where the autoencoder
-measured weak: point anomalies. Their normalized scores combine via
-`max()`; the combined decision requires **2 consecutive elevated
-readings** before actually flagging (persistence smoothing). Training
-data is gated by a **contamination pause** — driven by `security_score`
-alone, never the fused `combined_risk` — so an agent's own borderline
-anomaly output can never block its own future training data (see the
-feedback-loop postmortem below). Agents with no local model yet fall back
-to the federated model from `federated_learning`.
+measured weak: point anomalies. Their scores map onto the shared risk scale
+anchored at each agent's own threshold: at or below threshold → at most
+0.4 (never past the watch band), the threshold itself → 0.5, 1.4× → 0.7
+(isolation). The combined decision requires **2 elevated readings spanning
+more than one tick** (persistence smoothing), and only a persisted anomaly
+may push risk past the watch band. The model **scores each reading before
+learning from it**: it learns from at most one sample per tick and never
+from a confirmed anomaly (capped at 10 minutes so a permanent behaviour
+change can't lock an agent out), plus a **contamination pause** driven by
+the rule engine's `security_score`. A leader/worker role change remaps the
+stored baseline instead of reading as an anomaly. Agents with no local
+model yet fall back to the federated model from `federated_learning`.
 
 **`security_monitoring`** — rule-based detection needing no training data:
 `silent_agent` (missed heartbeats), `message_flooding` (comms burst vs.
 role-based threshold), `resource_spike` (sudden deviation from an agent's
-own baseline), `security_flagged_outcome` (a stand-in for
-`spoofed_identity`/`task_contradiction`, since this system doesn't
-simulate message signatures or downstream task verification).
-`replay_attack`, `impossible_transition`, and `leader_override_abuse` are
-**not implemented** — they'd need message-hash, task-state-machine, or
-command-authorization data this system doesn't produce, and faking them
-would be worse than omitting them. `combined_security_risk =
+own baseline), `security_flagged_outcome`, plus four rules fed by message
+metadata the simulator sends through `agent_registry`: `replay_attack` (a
+message hash reseen within 120s), `spoofed_identity` (`sender_id` ≠
+`agent_id`), `task_contradiction` (a task reported successful, later
+failed) and `impossible_transition` (a task-state jump the state machine
+forbids, checked **per task**, with retries of failed tasks allowed).
+`leader_override_abuse` is not implemented: there is no command
+authorization data to check. `combined_security_risk =
 max(security_score/10, anomaly_risk)`.
 
 **`collusion_detection`** — four signals per agent pair, each requiring
@@ -184,38 +213,50 @@ max(security_score/10, anomaly_risk)`.
 series), behavioral similarity (cosine similarity of feature-deviation
 vectors, deliberately excluding two dimensions that turned out to be
 near-constant across every agent — see below), comms-graph anomaly, and
-outcome corroboration. `expected_correlation` is fixed at 0 (no task graph
-exists to compute a real baseline from — the most conservative choice
-available). A pair needs **≥2 of 4 signals elevated** in a window, and
+outcome corroboration. Each signal counts only its excess over an
+`expected_correlation` baseline: 0.45 for pairs linked in the **task graph**
+(`task.graph`, published by `mesa_sim` — an upstream failure legitimately
+knocks on downstream), 0.2 for a shared task, 0.1 for a shared role. A pair
+needs **≥2 of 4 signals elevated** in a window, and
 that must **persist across ≥3 consecutive windows**, before its group
 gets flagged — and even then, the decision engine can only ever emit
 `flag_for_review`, never `isolate`. This is explicitly the highest
 false-positive-risk rule in the system per the original design docs.
+Flags land in a Postgres review queue; an **operator approves or dismisses**
+each one (dashboard buttons or `POST /reviews/{id}/approve|dismiss`).
+Approval isolates the group on an operator hold via `decision_engine`;
+dismissal suppresses re-flagging that group for 30 minutes.
 
 **`federated_learning`** — FedAvg over every currently-trained agent's
-autoencoder weights (unweighted mean; this system has no per-client
-sample-count metadata to weight by), validated against a pooled,
+autoencoder **and** GRU weights, weighted by each client's training-sample
+count. Every client starts from the same initial weights — averaging
+independently initialised networks mixes unrelated hidden units (measured:
+merged error 6.3× the local mean, vs 1.0× with a shared init). Validated against a pooled,
 cross-agent held-out sample set the aggregator never trains on. A merged
-model is only pushed to `anomaly_detection` if its validation error
-doesn't exceed the last known-good model's by more than a small
-tolerance — otherwise the round is silently rejected and the previous
-best keeps serving (automatic rollback). GRU federation isn't implemented
-— documented as the same pattern, not yet duplicated, rather than silently
-skipped.
+model is only pushed out if its validation error doesn't exceed the last
+known-good model's by more than a small tolerance — otherwise the round is
+rejected and the previous best keeps serving (automatic rollback). Both
+services use the merged model as a fallback for agents with no local model
+yet.
 
 ### Decision & corrective actions
 
 **`decision_engine`** — the only service that decides an action. Four
 independent triggers, each with its own cooldown to prevent flapping:
-reactive trust threshold, predictive forecast threshold (gated on forecast
-confidence), fused security risk threshold (bypasses the normal cooldown
+reactive trust threshold and predictive forecast threshold (both
+"confident breach" rules — see Model A and Model B above), fused security risk threshold (bypasses the normal cooldown
 — security flags act fast), and collusion persistence (always routes to
-`flag_for_review`, never `isolate`). Every decision is logged with the
-literal rule string and the input values that triggered it.
+`flag_for_review`, never `isolate`). An operator-approved collusion review
+is the one path from collusion to isolation, and it is a human decision.
+Every decision is logged with the literal rule string and input values,
+and stored in Postgres along with each cooldown, so a restart neither
+forgets recent decisions nor re-fires actions straight away.
 
 **`leader_reassignment`** / **`task_redistribution`** — ranked by current
-trust score among active, eligible candidates; includes a cooldown to
-avoid leadership flapping near the threshold.
+trust score among active, eligible candidates. A worker is only promoted if
+it meets the leader threshold (0.65); if nobody does, an under-performing
+leader is kept, and only a vacated seat (isolated leader) is filled with
+the best available.
 
 **`agent_isolation`** — executes isolation, then *reuses*
 `task_redistribution`'s and `leader_reassignment`'s own logic by
@@ -225,7 +266,9 @@ agent whose fused risk stays below the watch threshold for 60 continuous
 seconds is automatically reinstated. Without this, isolation was a
 one-way door — any nonzero false-positive rate anywhere upstream
 compounded into "every agent eventually isolated forever" over a long
-enough run.
+enough run. Isolation state (since when, recovery clock, operator hold) is
+stored in Postgres. Operator-held isolations are never auto-reinstated;
+`POST /isolated/{agent_id}/release` ends them.
 
 ## Data flow: a worked example
 
@@ -338,34 +381,74 @@ worked:
   on an unambiguous point anomaly). Combined offline result: 94.4%
   detection at 5.5% FPR, versus the autoencoder alone's 0.8% / 6.1%.
 
+**Phase 0 — the "everyone ends up isolated" cascade.** Live, every healthy
+agent was isolated within ~3 minutes of startup, before any fault was even
+injected. A new offline scorecard (`benchmark/ml_eval.py`) that drives the
+real simulator through the real feature/trust/model code — and replays the
+same ~3-publications-per-tick stream the live service sees — reproduced it
+exactly: 9/9 healthy agents isolated, 55% of ticks above the isolation
+line. Root causes, each confirmed before fixing:
+- The autoencoder was effectively untrained (80 full-batch epochs at
+  lr=1e-3: held-out error ~0.20 vs ~0.007 when fitted), so "reconstruction
+  error" mostly measured the input vector's magnitude.
+- Anomaly risk was `error / threshold`: an agent at 70% of its *own normal*
+  threshold scored 0.7 — the isolation line — and recovery (< 0.4 for 60s)
+  was practically unreachable.
+- That raw risk went straight to isolation, bypassing persistence smoothing.
+- Persistence counted the three publications per tick as separate readings,
+  and learning from all three trained the model mid-warm-up on ~65s of data.
+- A promotion flipped `role_flag`, which read as an anomaly; and
+  `leader_reassignment` promoted workers below the leader threshold, so the
+  new leader failed the check at once.
+
+The scorecard also showed the anomaly model learning a fault as normal
+(retraining on it), FedAvg averaging independently initialised networks
+(merged model 6.3× worse than local), and the GRU never warning early (it
+fired 5s *after* trust crossed the line, and lost to "trust stays the
+same"). Fixes and their measured effect are in the services sections above
+and in `benchmark/ml_scorecard.txt`; healthy agents ever isolated went from
+9/9 to 0/9. Fault and collusion injection now start after a 240s warm-up so
+every model trains on clean data first.
+
+**Phase 1 — closing the documented limitations.** Message-level security
+rules now get real data (and were fixed to track task state per task);
+decision cooldowns/history, isolation tracking and the collusion review
+queue moved to Postgres; operators can approve or dismiss collusion reviews,
+with approval isolating the group on an operator hold; the gateway requires
+an API key and rate-limits per key; FedAvg is sample-weighted and the merged
+GRU is actually used (the import endpoint previously discarded it); and a
+declared task graph gives collusion detection a real expected-correlation
+baseline for legitimately dependent agents.
+
+Verifying Phase 1 live surfaced leadership churn: on a fresh start the
+leader was demoted within 30s and its replacement 5s later, and two
+healthy workers had their tasks redistributed. The trust rules compared
+the posterior *mean* to the threshold — every agent starts at 0.5 (below
+the leader bar), and the reported "confidence" (1 − variance) is always
+≥ 0.92, so it never separated 3 observations from 300. The rules now
+require a confident breach of the posterior (and a minimum of evidence),
+for both the reactive and the predictive path; the GRU moved to a Laplace
+loss in the same pass.
+
 ## Known limitations
 
 See the [README](README.md#known-limitations) for the concise list. In
 more detail:
 
-- **Collusion's `expected_correlation` baseline is always 0.** The
-  original design calls for `observed_correlation − expected_correlation`,
-  where the expected term comes from task-graph/hierarchy structure. This
-  system's simulation has no inter-agent task dependencies to compute that
-  baseline from, so it's fixed at the most conservative value rather than
-  faked.
-- **Federated learning treats the whole fleet as one cluster.** No
-  multi-cluster topology, no per-client weighting in the FedAvg average.
-- **GRU (Model B) isn't federated**, only the Autoencoder (Model C) is —
-  the docs call out both as federatable; this repo demonstrates the full
-  loop once, end-to-end, rather than duplicating it shallowly twice.
-- **Some security rules are unimplemented by design**: `replay_attack`,
-  `impossible_transition`, `leader_override_abuse` need data (message
-  hashes, a formal task state machine, command authorization) this system
-  doesn't produce. `security_flagged_outcome` and `resource_spike` are
-  documented stand-ins for the closest concepts that *are* implementable
-  given the actual event stream.
-- **No human-review UI or Control Center override API.** Collusion flags
-  are queryable (`GET /reviews` on `collusion_detection`) but there's no
-  approve/dismiss workflow. This is explicitly listed last in the original
-  design docs' own build order, after federated learning — out of scope
-  for this build.
-- **The anomaly detector's residual false-positive rate is nonzero.**
-  Reduced substantially (see Tuning pass above) but not eliminated;
-  auto-reinstatement is what makes that survivable rather than the
-  detector being perfectly calibrated.
+- **Everything is measured on the simulator.** Faults, dependencies and
+  collusion are injected by `mesa_sim`; scorecard numbers describe that
+  world, not production traffic.
+- **The task graph is declared, not inferred.** `collusion_detection` trusts
+  the edges `mesa_sim` publishes on `task.graph`.
+- **Federated learning treats the whole fleet as one cluster** (weighted by
+  sample count, shared initialisation, no multi-cluster topology).
+- **`leader_override_abuse` is not implemented**: there is no command
+  authorization data to check.
+- **Gateway auth is shared API keys**, not per-user identity. Operator
+  actions record the name the operator enters.
+- **The anomaly detector misses some sustained faults early on.** Bayesian
+  trust and the rule engine catch those; auto-reinstatement absorbs any
+  residual false positives.
+- **Schema changes need a fresh database.** Tables are created with
+  `create_all`, which adds new tables but not new columns; there are no
+  migrations.

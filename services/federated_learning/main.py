@@ -64,7 +64,7 @@ async def _aggregation_round() -> None:
             return
         if resp.status_code != 200:
             return
-        client_state_dicts = resp.json()
+        client_ids, client_state_dicts, client_samples = fedavg.parse_export(resp.json())
 
     if len(client_state_dicts) < MIN_CLIENTS:
         log.info(
@@ -79,14 +79,15 @@ async def _aggregation_round() -> None:
         )
         return
 
-    merged_state_dict = fedavg.fedavg(list(client_state_dicts.values()))
+    merged_state_dict = fedavg.fedavg(client_state_dicts, client_samples)
     merged_model = model.state_dict_from_json(merged_state_dict)
     mean_error, std_error, threshold = model.evaluate(merged_model, list(_validation_buffer))
 
     accepted = _best_error is None or mean_error <= _best_error * (1 + ROLLBACK_TOLERANCE)
     round_summary = {
         "round": _version + 1,
-        "clients": sorted(client_state_dicts),
+        "clients": client_ids,
+        "client_samples": client_samples,
         "mean_error": mean_error,
         "std_error": std_error,
         "threshold": threshold,
@@ -133,7 +134,7 @@ async def _aggregation_round_gru() -> None:
             return
         if resp.status_code != 200:
             return
-        client_state_dicts = resp.json()
+        client_ids, client_state_dicts, client_samples = fedavg.parse_export(resp.json())
 
     if len(client_state_dicts) < MIN_CLIENTS:
         log.info(
@@ -148,14 +149,15 @@ async def _aggregation_round_gru() -> None:
         )
         return
 
-    merged_state_dict = fedavg.fedavg(list(client_state_dicts.values()))
+    merged_state_dict = fedavg.fedavg(client_state_dicts, client_samples)
     merged_model = model_gru.state_dict_from_json(merged_state_dict)
     mean_abs_error = model_gru.evaluate(merged_model, list(_validation_buffer))
 
     accepted = _best_error_gru is None or mean_abs_error <= _best_error_gru * (1 + ROLLBACK_TOLERANCE)
     round_summary = {
         "round": _version_gru + 1,
-        "clients": sorted(client_state_dicts),
+        "clients": client_ids,
+        "client_samples": client_samples,
         "mean_abs_error": mean_abs_error,
         "accepted": accepted,
         "best_error_before": _best_error_gru,

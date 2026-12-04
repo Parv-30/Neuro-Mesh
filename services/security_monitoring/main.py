@@ -42,6 +42,7 @@ async def _get_or_create(session, agent_id: str, role: str = "worker") -> Securi
             comms_samples=[],
             anomaly_risk=0.0,
             message_hashes={},
+            last_task_id=None,
             last_task_state=None,
             task_outcomes={},
         )
@@ -93,12 +94,15 @@ async def on_heartbeat(event: AgentHeartbeat) -> None:
             )
             if event.message_hash is not None:
                 hashes[event.message_hash] = now.isoformat()
-                state.message_hashes = hashes
+                state.message_hashes = rules.prune_message_hashes(hashes, now)
 
             spoofed = rules.check_spoofed_identity(event.agent_id, event.sender_id)
 
-            impossible = rules.check_impossible_transition(state.last_task_state, event.task_state)
+            same_task = event.task_id is not None and event.task_id == state.last_task_id
+            prev_state = state.last_task_state if same_task else None
+            impossible = rules.check_impossible_transition(prev_state, event.task_state)
             if event.task_state is not None:
+                state.last_task_id = event.task_id
                 state.last_task_state = event.task_state
 
             if replay:
@@ -159,8 +163,9 @@ async def on_task_outcome(event: AgentTaskOutcome) -> None:
             contradiction = False
             if event.task_id is not None:
                 contradiction = rules.check_task_contradiction(outcomes.get(event.task_id), event.outcome)
+                outcomes.pop(event.task_id, None)  # re-insert so the newest stays last
                 outcomes[event.task_id] = event.outcome
-                state.task_outcomes = outcomes
+                state.task_outcomes = rules.cap_task_outcomes(outcomes)
 
             flagged = event.outcome == "security_flagged"
             if flagged:

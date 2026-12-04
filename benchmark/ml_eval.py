@@ -56,11 +56,18 @@ _sim = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_sim)
 NeuroTrustSimModel = _sim.NeuroTrustSimModel
 
+# decision_engine/rules.py clashes by name with security_monitoring/rules.py
+_spec = importlib.util.spec_from_file_location("decision_rules", ROOT / "services/decision_engine/rules.py")
+rules = importlib.util.module_from_spec(_spec)
+sys.modules["decision_rules"] = rules
+_spec.loader.exec_module(rules)
+
 TICK_S = 5
 WARMUP_TICKS = 48  # 240s, matches docker-compose FAULT_INJECTION_DELAY_S
 TOTAL_TICKS = 150
 FAULTY = "agent-worker-0"
 COLLUDERS = ("agent-worker-2", "agent-worker-3")
+DEPENDENCY = ("agent-worker-1", "agent-worker-4")  # legit upstream -> downstream pipeline
 ISOLATE = 0.7
 DETECT_WITHIN_TICKS = 24  # 2 minutes
 
@@ -71,6 +78,7 @@ class AgentTrace:
     role: str
     vectors: list[list[float]] = field(default_factory=list)  # one per tick (None if silent)
     trust: list[float] = field(default_factory=list)
+    alpha_beta: list[tuple[float, float]] = field(default_factory=list)  # Beta posterior per tick
     comms: list[int] = field(default_factory=list)
     outcome_success: list[float] = field(default_factory=list)
     silent: list[bool] = field(default_factory=list)
@@ -87,6 +95,7 @@ def simulate(seed: int) -> dict[str, AgentTrace]:
         fault_injection_delay_ticks=WARMUP_TICKS,
         colluding_agent_ids=set(COLLUDERS),
         collusion_delay_ticks=WARMUP_TICKS,
+        dependency_edges=[DEPENDENCY],
     )
     state = {
         a.unique_id: {
@@ -141,6 +150,7 @@ def simulate(seed: int) -> dict[str, AgentTrace]:
             score = bayesian.score(s["alpha"], s["beta"])
             tr.vectors.append(vec(score))
             tr.trust.append(score.trust_score)
+            tr.alpha_beta.append((s["alpha"], s["beta"]))
             tr.comms.append(agent.pending_metrics["comms_count"] if agent.pending_send_heartbeat else 0)
             tr.outcome_success.append(
                 (1.0 if agent.pending_outcome == "success" else 0.0) if agent.pending_send_heartbeat else 0.5
@@ -150,30 +160,41 @@ def simulate(seed: int) -> dict[str, AgentTrace]:
 
 # --------------------------------------------------------- A: Bayesian ---
 def eval_bayesian(runs: list[dict[str, AgentTrace]]) -> dict:
-    delays, detected, healthy_alarm_ticks, healthy_ticks = [], 0, 0, 0
-    for traces in runs:
-        for agent_id, tr in traces.items():
-            thr = bayesian.ROLE_THRESHOLDS[tr.role]
-            post = tr.trust[WARMUP_TICKS:]
-            if agent_id == FAULTY:
-                hit = next((i for i, t in enumerate(post) if t < thr), None)
-                if hit is not None and hit <= DETECT_WITHIN_TICKS:
-                    detected += 1
-                    delays.append(hit * TICK_S)
-            elif agent_id not in COLLUDERS:
-                # skip the first 12 ticks: the prior (0.5) is below the leader bar by design
-                healthy_alarm_ticks += sum(t < thr for t in tr.trust[12:])
-                healthy_ticks += len(tr.trust[12:])
-    return {
-        "faulty_detected": f"{detected}/{len(runs)}",
-        "median_delay_s": statistics.median(delays) if delays else None,
-        "healthy_false_alarm_tick_rate": round(healthy_alarm_ticks / max(1, healthy_ticks), 4),
-    }
+    """Scores decision_engine's actual trust rule (confident breach of the
+    Beta posterior) for BOTH roles on every agent: a healthy agent should
+    never trip it, the faulty one should. Counted from tick 0, so startup
+    (prior 0.5, below the leader bar) is included. The mean-only rule it
+    replaced is reported alongside."""
+    out = {}
+    for label, confident in (("", True), ("mean_only_", False)):
+        for role, thr in (("leader", rules.LEADER_THRESHOLD), ("worker", rules.WORKER_THRESHOLD)):
+            onsets, ticks, delays = 0, 0, []
+            for traces in runs:
+                for agent_id, tr in traces.items():
+                    br = [
+                        rules.evaluate(role, t, a if confident else None, b if confident else None).action != "none"
+                        for (a, b), t in zip(tr.alpha_beta, tr.trust)
+                    ]
+                    if agent_id == FAULTY:
+                        hit = next((i for i in range(WARMUP_TICKS, len(br)) if br[i]), None)
+                        if hit is not None and hit - WARMUP_TICKS <= DETECT_WITHIN_TICKS:
+                            delays.append((hit - WARMUP_TICKS) * TICK_S)
+                    elif agent_id not in COLLUDERS:
+                        onsets += sum(1 for i, x in enumerate(br) if x and (i == 0 or not br[i - 1]))
+                        ticks += len(br)
+            out[f"{label}{role}_rule_faulty_caught"] = f"{len(delays)}/{len(runs)}"
+            out[f"{label}{role}_rule_median_delay_s"] = statistics.median(delays) if delays else None
+            out[f"{label}{role}_rule_healthy_trips_per_agent_hour"] = round(onsets / (ticks * TICK_S / 3600), 2)
+    return out
 
 
 # -------------------------------------------------------------- B: GRU ---
 def eval_gru(runs: list[dict[str, AgentTrace]]) -> dict:
     errs, naive, covered, early = [], [], [], []
+    # decision_engine's predictive rule, scored for both roles on every
+    # non-colluding agent (healthy should never trip it, faulty should)
+    rule_trips = {"leader": [0, 0], "worker": [0, 0]}  # [trip onsets, ticks]
+    rule_delays = {"leader": [], "worker": []}
     for traces in runs:
         for agent_id, tr in traces.items():
             if any(tr.silent[:WARMUP_TICKS]):
@@ -188,6 +209,20 @@ def eval_gru(runs: list[dict[str, AgentTrace]]) -> dict:
                 errs.append(abs(pred.mean - label))
                 naive.append(abs(window[-1][gru.TRUST_SCORE_INDEX] - label))
                 covered.append(abs(pred.mean - label) <= 2 * pred.std)
+            if agent_id not in COLLUDERS:
+                preds = [gru.predict(model, seq[end - gru.SEQUENCE_LENGTH : end]) for end in range(WARMUP_TICKS, len(seq))]
+                for role in rule_trips:
+                    br = [
+                        rules.evaluate_forecast(role, p.mean, 1.0 / max(p.std, 1e-3), p.std).action != "none"
+                        for p in preds
+                    ]
+                    if agent_id == FAULTY:
+                        hit = next((i for i, x in enumerate(br) if x), None)
+                        if hit is not None and hit <= DETECT_WITHIN_TICKS:
+                            rule_delays[role].append(hit * TICK_S)
+                    else:
+                        rule_trips[role][0] += sum(1 for i, x in enumerate(br) if x and (i == 0 or not br[i - 1]))
+                        rule_trips[role][1] += len(br)
             if agent_id == FAULTY:
                 thr = bayesian.ROLE_THRESHOLDS[tr.role]
                 actual = next((i for i in range(WARMUP_TICKS, len(seq)) if tr.trust[i] < thr), None)
@@ -205,6 +240,18 @@ def eval_gru(runs: list[dict[str, AgentTrace]]) -> dict:
         "beats_naive": statistics.fmean(errs) < statistics.fmean(naive),
         "2sigma_coverage": round(sum(covered) / len(covered), 3),
         "faulty_warning_lead_s(median)": statistics.median(early) if early else None,
+        **{
+            k: v
+            for role in rule_trips
+            for k, v in (
+                (f"{role}_forecast_rule_faulty_caught", f"{len(rule_delays[role])}/{len(runs)}"),
+                (f"{role}_forecast_rule_median_delay_s", statistics.median(rule_delays[role]) if rule_delays[role] else None),
+                (
+                    f"{role}_forecast_rule_healthy_trips_per_agent_hour",
+                    round(rule_trips[role][0] / max(1, rule_trips[role][1] * TICK_S / 3600), 2),
+                ),
+            )
+        },
     }
 
 
@@ -316,9 +363,10 @@ def eval_anomaly(runs: list[dict[str, AgentTrace]], legacy: bool) -> tuple[dict,
 
 
 # ------------------------------------------------------- D: collusion ---
-def eval_collusion(runs: list[dict[str, AgentTrace]], errors_by_run: dict) -> dict:
+def eval_collusion(runs: list[dict[str, AgentTrace]], errors_by_run: dict, use_task_graph: bool = True) -> dict:
     window_ticks = 6  # ANALYSIS_INTERVAL_S 30 / 5
-    colluders_flagged, innocent_flagged, innocent_pairs = 0, 0, 0
+    colluders_flagged, dep_flagged, innocent_flagged, innocent_pairs = 0, 0, 0, 0
+    dep_key = tuple(sorted(DEPENDENCY))
     for r, traces in enumerate(runs):
         ids = sorted(traces)
         trackers = {pair: signals.PairTracker() for pair in itertools.combinations(ids, 2)}
@@ -338,19 +386,23 @@ def eval_collusion(runs: list[dict[str, AgentTrace]], errors_by_run: dict) -> di
                 for a in ids
             }
             for pair in trackers:
-                scores = signals.compute_pair_signals(hist[pair[0]], hist[pair[1]])
+                linked = use_task_graph and pair == dep_key
+                scores = signals.compute_pair_signals(hist[pair[0]], hist[pair[1]], linked=linked)
                 trackers[pair] = signals.update_persistence(trackers[pair], bool(scores and scores.is_elevated()))
                 if end > WARMUP_TICKS and signals.is_persisted(trackers[pair]):
                     ever[pair] = True
         for pair, flagged in ever.items():
             if set(pair) == set(COLLUDERS):
                 colluders_flagged += flagged
+            elif pair == dep_key:
+                dep_flagged += flagged
             else:
                 innocent_pairs += 1
                 innocent_flagged += flagged
     return {
         "colluding_pair_flagged": f"{colluders_flagged}/{len(runs)}",
-        "innocent_pairs_flagged": f"{innocent_flagged}/{innocent_pairs}",
+        "legit_dependency_pair_flagged": f"{dep_flagged}/{len(runs)}",
+        "other_innocent_pairs_flagged": f"{innocent_flagged}/{innocent_pairs}",
     }
 
 
@@ -394,7 +446,8 @@ def main() -> None:
     report["C_anomaly"], errors = eval_anomaly(runs, legacy=False)
     if not args.skip_legacy:
         report["C_anomaly_LEGACY"], _ = eval_anomaly(runs, legacy=True)
-    report["D_collusion"] = eval_collusion(runs, errors)
+    report["D_collusion"] = eval_collusion(runs, errors, use_task_graph=True)
+    report["D_collusion_no_task_graph"] = eval_collusion(runs, errors, use_task_graph=False)
     report["E_fedavg_independent_init"] = eval_fedavg(runs, shared_init=False)
     report["E_fedavg_shared_init"] = eval_fedavg(runs, shared_init=True)
 

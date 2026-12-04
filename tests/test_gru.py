@@ -93,3 +93,23 @@ def test_forecast_is_residual_from_last_trust():
     window = [[0.9, 0.5, 1.0, 0.5, 0.8, 0.99, 0.0]] * gru.SEQUENCE_LENGTH
     pred = gru.predict(gru.new_model(), window)
     assert abs(pred.mean - 0.8) < 0.15
+
+
+def test_laplace_loss_prefers_median_over_mean():
+    # Mostly-flat targets with one drop: the median (0.9) should score a
+    # lower Laplace loss than the mean (pulled toward the drop).
+    import torch
+    y = torch.tensor([0.9, 0.9, 0.9, 0.9, 0.1])
+    std = torch.full_like(y, 0.1)
+    at_median = gru.laplace_nll(torch.full_like(y, 0.9), std, y)
+    at_mean = gru.laplace_nll(torch.full_like(y, y.mean().item()), std, y)
+    assert at_median < at_mean
+
+
+def test_pretrain_is_reproducible_with_a_shuffle_seed():
+    import torch
+    seqs = [[[0.5 + 0.01 * (i % 3)] * gru.FEATURE_DIM for i in range(40)] for _ in range(2)]
+    a = gru.pretrain(seqs, epochs=2, shuffle_seed=3)
+    b = gru.pretrain(seqs, epochs=2, shuffle_seed=3)
+    for k in a.state_dict():
+        assert torch.equal(a.state_dict()[k], b.state_dict()[k])

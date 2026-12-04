@@ -97,9 +97,12 @@ services:
     restart: on-failure:5
     environment:
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      POSTGRES_DSN: postgresql+asyncpg://neurotrust:neurotrust@postgres:5432/neurotrust
     ports:
       - "8005:8000"
     depends_on:
+      postgres:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
 
@@ -141,9 +144,12 @@ services:
     restart: on-failure:5
     environment:
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      POSTGRES_DSN: postgresql+asyncpg://neurotrust:neurotrust@postgres:5432/neurotrust
     ports:
       - "8009:8000"
     depends_on:
+      postgres:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
 
@@ -186,9 +192,12 @@ services:
     restart: on-failure:5
     environment:
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      POSTGRES_DSN: postgresql+asyncpg://neurotrust:neurotrust@postgres:5432/neurotrust
     ports:
       - "8012:8000"
     depends_on:
+      postgres:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
       agent_registry:
@@ -232,6 +241,7 @@ services:
       FAULT_INJECTION_DELAY_S: "240"
       COLLUDING_AGENT_IDS: "agent-worker-2,agent-worker-3"
       COLLUSION_DELAY_S: "240"
+      DEPENDENCY_EDGES: "agent-worker-1>agent-worker-4"
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -254,6 +264,11 @@ services:
       context: .
       dockerfile: services/api_gateway/Dockerfile
     restart: on-failure:5
+    environment:
+      # comma-separated; send as the X-API-Key header. Override in .env.
+      GATEWAY_API_KEYS: ${GATEWAY_API_KEYS:-dev-local-key}
+      GATEWAY_RATE_PER_MIN: ${GATEWAY_RATE_PER_MIN:-120}
+      GATEWAY_BURST: ${GATEWAY_BURST:-30}
     ports:
       - "8011:8000"
     depends_on:

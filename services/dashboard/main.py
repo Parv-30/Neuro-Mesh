@@ -1,8 +1,7 @@
-"""Dashboard -- a read-only aggregator + UI over every other service's
-REST API. Not part of the decision-making pipeline at all (no event bus
-connection, no writes anywhere): it exists purely to make the system's
-live state legible, matching the explainability principle the rest of
-this system is built around.
+"""Dashboard -- an aggregator + UI over every other service's REST API.
+It makes no decisions itself. Its only writes are operator actions that
+forward to the owning service: approving/dismissing a collusion review
+(collusion_detection) and releasing an operator hold (agent_isolation).
 
 Aggregates server-side (not client-side fetches from the browser) so the
 frontend never needs CORS configured on nine other services and gets one
@@ -14,6 +13,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import FastAPI
+from pydantic import BaseModel
 from fastapi.responses import FileResponse, JSONResponse
 
 from neurotrust_common import get_logger, get_settings
@@ -124,6 +124,37 @@ async def overview():
             "recent_decisions": decisions or [],
         }
     )
+
+
+class ReviewDecision(BaseModel):
+    operator: str
+    note: str | None = None
+
+
+async def _forward_post(url: str, json: dict | None = None) -> JSONResponse:
+    async with httpx.AsyncClient(timeout=8) as client:
+        try:
+            resp = await client.post(url, json=json)
+        except httpx.HTTPError:
+            return JSONResponse({"error": "upstream service unavailable"}, status_code=502)
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {"error": resp.text}
+    return JSONResponse(body, status_code=resp.status_code)
+
+
+@app.post("/api/reviews/{review_id}/{decision}")
+async def decide_review(review_id: int, decision: str, body: ReviewDecision):
+    if decision not in ("approve", "dismiss"):
+        return JSONResponse({"error": "decision must be approve or dismiss"}, status_code=400)
+    url = f"{SERVICE_URLS['collusion_detection']}/reviews/{review_id}/{decision}"
+    return await _forward_post(url, body.model_dump())
+
+
+@app.post("/api/isolated/{agent_id}/release")
+async def release_hold(agent_id: str):
+    return await _forward_post(f"{SERVICE_URLS['agent_isolation']}/isolated/{agent_id}/release")
 
 
 @app.get("/")

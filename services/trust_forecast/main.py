@@ -29,6 +29,11 @@ _models: dict[str, gru.GRUForecaster] = {}
 # before pushing it here; the import is a version-gated accept, matching
 # the autoencoder's rollback-friendly contract.
 _federated_version: int = 0
+# merged GRU from federated_learning -- used for agents with no local model
+# yet. Previously the import endpoint bumped the version and discarded the
+# weights, so GRU federation never affected a single forecast.
+_federated_model: gru.GRUForecaster | None = None
+_train_samples: dict[str, int] = {}  # FedAvg weighting
 
 # BehaviorFeatures fires several times per tick (heartbeat/task_outcome/
 # metrics_sample each publish it) -- cache only the latest per agent here;
@@ -58,11 +63,13 @@ def _train_or_finetune(state: ForecastState) -> None:
     buffer = state.timestep_buffer
     if not state.trained:
         _models[state.agent_id] = gru.train(buffer)
+        _train_samples[state.agent_id] = len(buffer)
         state.trained = True
         state.samples_since_finetune = 0
         log.info("gru trained", extra={"trace": {"agent_id": state.agent_id, "samples": len(buffer)}})
     elif state.samples_since_finetune >= gru.FINE_TUNE_EVERY_TIMESTEPS:
         _models[state.agent_id] = gru.fine_tune(_models[state.agent_id], buffer)
+        _train_samples[state.agent_id] = len(buffer)
         state.samples_since_finetune = 0
         log.info("gru fine-tuned", extra={"trace": {"agent_id": state.agent_id, "samples": len(buffer)}})
 
@@ -101,8 +108,9 @@ async def _snapshot_tick() -> None:
                     trained = state.trained
                     window = state.timestep_buffer[-gru.SEQUENCE_LENGTH:]
 
-            if trained and agent_id in _models and len(window) == gru.SEQUENCE_LENGTH:
-                pred = gru.predict(_models[agent_id], window)
+            model = _models.get(agent_id) if trained else _federated_model
+            if model is not None and len(window) == gru.SEQUENCE_LENGTH:
+                pred = gru.predict(model, window)
                 await bus.publish(
                     TrustForecast(
                         agent_id=agent_id,
@@ -127,6 +135,7 @@ async def lifespan(_: FastAPI):
         for state in result.scalars().all():
             if len(state.timestep_buffer) >= min_len:
                 _models[state.agent_id] = gru.train(state.timestep_buffer)
+                _train_samples[state.agent_id] = len(state.timestep_buffer)
                 state.trained = True
         await session.commit()
 
@@ -168,7 +177,10 @@ async def export_models():
     """federated_learning's per-round pull -- weights only (system doc
     §4.6). Model B is federated alongside Model C (ML doc §8).
     """
-    return {agent_id: gru.state_dict_to_json(m) for agent_id, m in _models.items()}
+    return {
+        agent_id: {"state_dict": gru.state_dict_to_json(m), "samples": _train_samples.get(agent_id, 1)}
+        for agent_id, m in _models.items()
+    }
 
 
 class ImportFederatedRequest(BaseModel):
@@ -178,9 +190,10 @@ class ImportFederatedRequest(BaseModel):
 
 @app.post("/models/import_federated")
 async def import_federated_model(body: ImportFederatedRequest):
-    global _federated_version
+    global _federated_version, _federated_model
     if body.version <= _federated_version:
         return {"accepted": False, "reason": "not newer than current federated version", "current_version": _federated_version}
+    _federated_model = gru.state_dict_from_json(body.state_dict)
     _federated_version = body.version
     log.info("federated model version accepted", extra={"trace": {"version": body.version}})
     return {"accepted": True, "version": _federated_version}

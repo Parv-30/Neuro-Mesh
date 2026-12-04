@@ -27,12 +27,17 @@ class NeuroTrustSimModel(Model):
         fault_injection_delay_ticks: int = 0,
         colluding_agent_ids: set[str] | None = None,
         collusion_delay_ticks: int = 0,
+        dependency_edges: list[tuple[str, str]] | None = None,
     ):
         super().__init__()
         self.schedule = RandomActivation(self)
         faulty_agent_ids = faulty_agent_ids or set()
         self.colluding_agent_ids = colluding_agent_ids or set()
         self.collusion_delay_ticks = collusion_delay_ticks
+        # (upstream, downstream): downstream consumes upstream's output, so an
+        # upstream failure often knocks on and they message each other more.
+        # Legitimate correlation that collusion detection must NOT flag.
+        self.dependency_edges = list(dependency_edges or [])
         self.tick_count = 0
 
         leader = SimAgent(
@@ -58,8 +63,25 @@ class NeuroTrustSimModel(Model):
     def step(self) -> None:
         self.tick_count += 1
         self.schedule.step()
+        self._apply_dependencies()
         if self.tick_count >= self.collusion_delay_ticks and len(self.colluding_agent_ids) == 2:
             self._apply_collusion()
+
+    KNOCK_ON_FAILURE_P = 0.6
+
+    def _apply_dependencies(self) -> None:
+        by_id = {a.unique_id: a for a in self.schedule.agents}
+        for up_id, down_id in self.dependency_edges:
+            up, down = by_id.get(up_id), by_id.get(down_id)
+            if up is None or down is None or not up.pending_send_heartbeat:
+                continue
+            if up.pending_outcome != "success" and down.pending_outcome == "success" and random.random() < self.KNOCK_ON_FAILURE_P:
+                down.pending_outcome = "failed_critical"
+                down.pending_task_state = "failed"
+            # hand-off chatter: both sides exchange a few messages together
+            handoff = random.randint(0, 3)
+            up.pending_metrics["comms_count"] += handoff
+            down.pending_metrics["comms_count"] += handoff
 
     def _apply_collusion(self) -> None:
         colluders = [a for a in self.schedule.agents if a.unique_id in self.colluding_agent_ids]
@@ -77,6 +99,8 @@ class NeuroTrustSimModel(Model):
         shared_outcome = "success" if random.random() < 0.75 else "failed_critical"
         a.pending_outcome = shared_outcome
         b.pending_outcome = shared_outcome
+        for agent in (a, b):  # keep the reported task state consistent with the overridden outcome
+            agent.pending_task_state = "complete" if shared_outcome == "success" else "failed"
 
         # shared resource perturbation -- feeds timing/behavior correlation
         shift = random.gauss(0, 12)

@@ -2,10 +2,40 @@
 black box. M1 only implements the two trust-threshold rules; security_flag
 and collusion_flag branches are added in M2/M5 per the build plan.
 """
+import math
 from dataclasses import dataclass
 
 LEADER_THRESHOLD = 0.65
 WORKER_THRESHOLD = 0.45
+
+# Trust rules fire on the Beta posterior, not just its mean: act only when
+# P(true trust < threshold) >= BREACH_CONFIDENCE. A healthy agent's mean
+# trust dips below the 0.65 leader bar ~5% of the time (one weighted
+# failure does it), and every agent STARTS below it (Beta(1,1) = 0.5), so
+# comparing the mean demoted healthy leaders several times an hour and at
+# startup. A faulty agent's posterior sits far below either bar, so it is
+# still caught -- see benchmark/ml_scorecard.txt, section A. Demoting a
+# leader is disruptive, so it needs more certainty than redistributing a
+# worker's tasks. Tuned on the simulator: 0 healthy breaches per hour for
+# both roles, faulty agent caught in a median 55s (leader) / 80s (worker).
+BREACH_CONFIDENCE = {"leader": 0.98, "worker": 0.70}
+
+# ...and only once there is some evidence. A critical failure counts 3x,
+# so one success + one failure (Beta(2, 4)) already gives P(trust < 0.45)
+# = 0.74 -- enough to redistribute a healthy worker seconds after startup,
+# as seen live. alpha + beta >= 8 is ~6 observations beyond the prior; a
+# steady agent sits near 33, so this only affects the first ~30s.
+MIN_EVIDENCE = 8.0
+
+
+def prob_below(alpha: float, beta: float, threshold: float) -> float:
+    """P(trust < threshold) under Beta(alpha, beta), normal approximation
+    (no scipy in the service image; accurate enough at these sizes)."""
+    total = alpha + beta
+    mean = alpha / total
+    std = math.sqrt(alpha * beta / (total * total * (total + 1)))
+    return 0.5 * (1 + math.erf((threshold - mean) / (std * math.sqrt(2))))
+
 
 # must match security_monitoring/rules.py::ISOLATION_THRESHOLD -- that
 # service is the source of truth for the security scoring, this is just
@@ -23,16 +53,29 @@ class Decision:
     rule: str
 
 
-def evaluate(role: str, trust_score: float) -> Decision:
-    if role == "leader" and trust_score < LEADER_THRESHOLD:
+def evaluate(role: str, trust_score: float, alpha: float | None = None, beta: float | None = None) -> Decision:
+    """Trust-threshold rules. With the Beta posterior (alpha, beta) the
+    breach must also be confident (see BREACH_CONFIDENCE); without it
+    (legacy callers) the posterior mean alone is compared."""
+
+    def breached(threshold: float) -> bool:
+        if trust_score >= threshold:
+            return False
+        if alpha is None or beta is None:
+            return True
+        if alpha + beta < MIN_EVIDENCE:
+            return False
+        return prob_below(alpha, beta, threshold) >= BREACH_CONFIDENCE[role]
+
+    if role == "leader" and breached(LEADER_THRESHOLD):
         return Decision(
             action="reassign_leader",
-            rule=f"trust < leader_threshold({LEADER_THRESHOLD}) AND role == leader",
+            rule=f"P(trust < leader_threshold({LEADER_THRESHOLD})) >= {BREACH_CONFIDENCE['leader']} AND role == leader",
         )
-    if role == "worker" and trust_score < WORKER_THRESHOLD:
+    if role == "worker" and breached(WORKER_THRESHOLD):
         return Decision(
             action="redistribute_tasks",
-            rule=f"trust < worker_threshold({WORKER_THRESHOLD}) AND role == worker",
+            rule=f"P(trust < worker_threshold({WORKER_THRESHOLD})) >= {BREACH_CONFIDENCE['worker']} AND role == worker",
         )
     return Decision(action="none", rule="no threshold breached")
 
@@ -50,24 +93,48 @@ def evaluate_security(combined_risk: float) -> Decision:
     return Decision(action="none", rule="security risk below isolation threshold")
 
 
-def evaluate_forecast(role: str, predicted_mean: float, trend_confidence: float) -> Decision:
+def forecast_prob_below(predicted_mean: float, predicted_std: float, threshold: float) -> float:
+    """P(future trust < threshold) under the forecaster's own distribution.
+    The GRU is trained with a Laplace likelihood (std = sqrt(2) * scale),
+    so this is the Laplace CDF."""
+    b = max(predicted_std, 1e-6) / math.sqrt(2.0)
+    z = (threshold - predicted_mean) / b
+    return 1.0 - 0.5 * math.exp(-z) if z >= 0 else 0.5 * math.exp(z)
+
+
+def evaluate_forecast(
+    role: str, predicted_mean: float, trend_confidence: float, predicted_std: float | None = None
+) -> Decision:
     """ML doc §5 fusion layer: predicted trust trend crossing the same
     role threshold as evaluate() -- but only acted on when the forecast is
     confident enough (trend_confidence > MIN_TREND_CONFIDENCE), so the
     Decision Engine doesn't act on a low-confidence forecast (ML doc §3).
     This is a predictive, EARLIER-warning path alongside evaluate()'s
     reactive one -- both can fire the same actions.
+
+    With predicted_std, the crossing must also be as certain as the
+    reactive rule requires (BREACH_CONFIDENCE): trend_confidence > 2 only
+    means std < 0.5, which nearly every forecast satisfies, so on its own
+    it let a forecast mean a hair under 0.65 demote a healthy leader.
     """
     if trend_confidence <= MIN_TREND_CONFIDENCE:
         return Decision(action="none", rule="forecast confidence below min_confidence")
-    if role == "leader" and predicted_mean < LEADER_THRESHOLD:
+
+    def breached(threshold: float) -> bool:
+        if predicted_mean >= threshold:
+            return False
+        if predicted_std is None:
+            return True
+        return forecast_prob_below(predicted_mean, predicted_std, threshold) >= BREACH_CONFIDENCE[role]
+
+    if role == "leader" and breached(LEADER_THRESHOLD):
         return Decision(
             action="reassign_leader",
-            rule=f"predicted trust trend < leader_threshold({LEADER_THRESHOLD}) AND role == leader AND trend_confidence > {MIN_TREND_CONFIDENCE}",
+            rule=f"P(predicted trust < leader_threshold({LEADER_THRESHOLD})) >= {BREACH_CONFIDENCE['leader']} AND role == leader AND trend_confidence > {MIN_TREND_CONFIDENCE}",
         )
-    if role == "worker" and predicted_mean < WORKER_THRESHOLD:
+    if role == "worker" and breached(WORKER_THRESHOLD):
         return Decision(
             action="redistribute_tasks",
-            rule=f"predicted trust trend < worker_threshold({WORKER_THRESHOLD}) AND role == worker AND trend_confidence > {MIN_TREND_CONFIDENCE}",
+            rule=f"P(predicted trust < worker_threshold({WORKER_THRESHOLD})) >= {BREACH_CONFIDENCE['worker']} AND role == worker AND trend_confidence > {MIN_TREND_CONFIDENCE}",
         )
     return Decision(action="none", rule="predicted trust trend above threshold")

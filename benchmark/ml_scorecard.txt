@@ -1,0 +1,63 @@
+
+[A_bayesian]
+  leader_rule_faulty_caught            5/5
+  leader_rule_median_delay_s           55
+  leader_rule_healthy_trips_per_agent_hour 0.0
+  worker_rule_faulty_caught            5/5
+  worker_rule_median_delay_s           80
+  worker_rule_healthy_trips_per_agent_hour 0.0
+  mean_only_leader_rule_faulty_caught  5/5
+  mean_only_leader_rule_median_delay_s 10
+  mean_only_leader_rule_healthy_trips_per_agent_hour 9.28
+  mean_only_worker_rule_faulty_caught  5/5
+  mean_only_worker_rule_median_delay_s 65
+  mean_only_worker_rule_healthy_trips_per_agent_hour 1.92
+
+[B_gru]
+  gru_mae                              0.0413
+  naive_mae                            0.042
+  beats_naive                          True
+  2sigma_coverage                      0.849
+  faulty_warning_lead_s(median)        25
+  leader_forecast_rule_faulty_caught   5/5
+  leader_forecast_rule_median_delay_s  20
+  leader_forecast_rule_healthy_trips_per_agent_hour 0.0
+  worker_forecast_rule_faulty_caught   5/5
+  worker_forecast_rule_median_delay_s  20
+  worker_forecast_rule_healthy_trips_per_agent_hour 0.0
+
+[C_anomaly]
+  healthy_would_isolate_tick_rate      0.0
+  healthy_agents_ever_isolated         0/15
+  faulty_isolated_within_2min          4/5
+  median_delay_s                       82.5
+  PIPELINE_faulty_acted_on_within_2min 5/5 (median 45s)
+  ae_alone_tpr/fpr                     0.68/0.011
+  if_alone_tpr/fpr                     0.48/0.001
+
+[C_anomaly_LEGACY]
+  healthy_would_isolate_tick_rate      0.4885
+  healthy_agents_ever_isolated         15/15
+  faulty_isolated_within_2min          5/5
+  median_delay_s                       0
+  PIPELINE_faulty_acted_on_within_2min 5/5 (median 0s)
+  ae_alone_tpr/fpr                     0.04/0.027
+  if_alone_tpr/fpr                     0.60/0.224
+
+[D_collusion]
+  colluding_pair_flagged               5/5
+  legit_dependency_pair_flagged        0/5
+  other_innocent_pairs_flagged         7/65
+
+[D_collusion_no_task_graph]
+  colluding_pair_flagged               5/5
+  legit_dependency_pair_flagged        0/5
+  other_innocent_pairs_flagged         7/65
+
+[E_fedavg_independent_init]
+  merged_error / mean_local_error      6.61
+
+[E_fedavg_shared_init]
+  merged_error / mean_local_error      1.07
+
+5 seeds, 150 ticks each, 744s

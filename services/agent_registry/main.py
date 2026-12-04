@@ -1,4 +1,5 @@
 import asyncio
+from typing import Literal
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
@@ -150,6 +151,13 @@ class RegisterRequest(BaseModel):
 
 class HeartbeatRequest(BaseModel):
     current_task: str | None = None
+    # optional integrity metadata, passed straight through to the
+    # agent.heartbeat event for security_monitoring's replay /
+    # spoofed-identity / impossible-transition rules
+    sender_id: str | None = None
+    message_hash: str | None = None
+    task_id: str | None = None
+    task_state: Literal["assigned", "in_progress", "complete", "failed"] | None = None
 
 
 class RoleUpdateRequest(BaseModel):
@@ -196,7 +204,14 @@ async def heartbeat(agent_id: str, body: HeartbeatRequest):
 
     await bus.publish(
         AgentHeartbeat(
-            agent_id=agent_id, role=role, capabilities=capabilities, current_task=current_task
+            agent_id=agent_id,
+            role=role,
+            capabilities=capabilities,
+            current_task=current_task,
+            sender_id=body.sender_id,
+            message_hash=body.message_hash,
+            task_id=body.task_id,
+            task_state=body.task_state,
         )
     )
     return {"agent_id": agent_id, "status": status}

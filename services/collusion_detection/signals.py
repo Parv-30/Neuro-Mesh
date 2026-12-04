@@ -61,9 +61,17 @@ PERSISTENCE_WINDOWS = 3  # ML doc §7: "Require persistence across >=3 consecuti
 # innocent, so only correlation beyond this baseline counts as excess.
 SAME_TASK_BASELINE = 0.2
 SAME_ROLE_BASELINE = 0.1
+# Pairs linked in the task graph (one consumes the other's output) correlate
+# for legitimate reasons. Calibrated with benchmark/ml_eval.py so a real
+# dependency pair is not flagged while true colluders still are.
+DEPENDENCY_BASELINE = 0.45
 
 
-def expected_correlation(role_a: str | None, role_b: str | None, task_a: str | None, task_b: str | None) -> float:
+def expected_correlation(
+    role_a: str | None, role_b: str | None, task_a: str | None, task_b: str | None, linked: bool = False
+) -> float:
+    if linked:
+        return DEPENDENCY_BASELINE
     if task_a is not None and task_a == task_b:
         return SAME_TASK_BASELINE
     if role_a is not None and role_a == role_b:
@@ -154,14 +162,18 @@ def _feature_deviation_vector(feature_vector: dict) -> list[float]:
     return [(feature_vector.get(key) if feature_vector.get(key) is not None else 0.5) - 0.5 for key in FEATURE_ORDER]
 
 
-def compute_pair_signals(history_a: list[AgentSample], history_b: list[AgentSample]) -> CollusionScores | None:
+def compute_pair_signals(
+    history_a: list[AgentSample], history_b: list[AgentSample], linked: bool = False
+) -> CollusionScores | None:
     n = min(len(history_a), len(history_b))
     if n < MIN_OVERLAP_SAMPLES:
         return None
     a, b = history_a[-n:], history_b[-n:]
 
     latest_a, latest_b = a[-1], b[-1]
-    expected = expected_correlation(latest_a.role, latest_b.role, latest_a.current_task, latest_b.current_task)
+    expected = expected_correlation(
+        latest_a.role, latest_b.role, latest_a.current_task, latest_b.current_task, linked=linked
+    )
 
     timing = _excess(pearson_correlation([s.anomaly_error for s in a], [s.anomaly_error for s in b]), expected)
     comms = _excess(pearson_correlation([float(s.comms_count) for s in a], [float(s.comms_count) for s in b]), expected)

@@ -206,6 +206,15 @@
   .action-pill.isolate { background: rgba(249, 105, 122, 0.15); color: var(--red); }
   .action-pill.reassign_leader { background: rgba(179, 157, 251, 0.15); color: var(--purple); }
   .action-pill.redistribute_tasks { background: rgba(251, 191, 106, 0.15); color: var(--amber); }
+  .op-actions { display: flex; gap: 8px; margin-top: 10px; }
+  .op-btn {
+    font: inherit; font-size: 12px; padding: 5px 12px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--card-border); background: var(--bg-elevated); color: var(--text);
+  }
+  .op-btn:hover { border-color: var(--text-faint); }
+  .op-btn.approve { color: var(--red); border-color: rgba(249,105,122,0.4); }
+  .op-btn.dismiss { color: var(--green); border-color: rgba(52,211,153,0.4); }
+  .op-btn:disabled { opacity: 0.5; cursor: wait; }
   .action-pill.flag_for_review { background: rgba(111, 179, 251, 0.15); color: var(--blue); }
 
   .collusion-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
@@ -284,7 +293,8 @@ function timeAgo(iso) {
 function esc(s) {
   const d = document.createElement("div");
   d.innerText = s ?? "";
-  return d.innerHTML;
+  // also escape quotes: values are interpolated into attributes too
+  return d.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 function renderStats(summary) {
@@ -316,6 +326,10 @@ function forecastTrend(agent) {
 function renderRecovery(agent) {
   if (agent.status !== "isolated") return "";
   const r = agent.recovery;
+  if (r && r.held) {
+    return `<div class="meta-row"><span style="color:var(--amber)">operator hold — ${esc(r.hold_reason || "")}</span></div>
+      <div class="op-actions"><button class="op-btn" data-agent="${esc(agent.agent_id)}" onclick="releaseHold(this.dataset.agent, this)">Release hold</button></div>`;
+  }
   if (!r) {
     return `<div class="meta-row"><span style="color:var(--text-faint)">recovery status unknown</span></div>`;
   }
@@ -375,7 +389,11 @@ function renderReviewCard(review) {
     <div class="pair-card persisted">
       <div class="pair-title">${review.group.map(esc).join(" ↔ ")}</div>
       <div style="color:var(--amber)">flagged for human review · persisted ${review.windows_persisted} windows · severity ${fmtNum(review.group_severity, 2)}</div>
-      <div style="color:var(--text-faint); font-size:11px; margin-top:4px;">never auto-isolated on collusion alone — routed to Control Center</div>
+      <div style="color:var(--text-faint); font-size:11px; margin-top:4px;">never auto-isolated on collusion alone — an operator decides</div>
+      <div class="op-actions">
+        <button class="op-btn approve" onclick="decideReview(${review.id}, 'approve', this)">Approve · isolate group</button>
+        <button class="op-btn dismiss" onclick="decideReview(${review.id}, 'dismiss', this)">Dismiss</button>
+      </div>
     </div>
   `;
 }
@@ -387,7 +405,7 @@ function renderCollusion(collusion) {
     document.getElementById("collusion-panel").innerHTML = `<div class="empty-state">No elevated pairs right now.</div>`;
     return;
   }
-  const reviewCards = reviews.slice().reverse().map(renderReviewCard).join("");
+  const reviewCards = reviews.map(renderReviewCard).join("");
   const pairCards = persistedPairs.map(p => {
     const scores = p.scores || {};
     const tags = Object.entries(scores).map(([k, v]) => {
@@ -446,6 +464,47 @@ function renderDecisions(decisions) {
       <span class="rule">${esc(d.rule)}</span>
     </div>
   `).join("");
+}
+
+function operatorName() {
+  let name = localStorage.getItem("operator");
+  if (!name) {
+    name = (prompt("Your name (recorded with every operator decision):") || "").trim();
+    if (name) localStorage.setItem("operator", name);
+  }
+  return name;
+}
+
+async function postAction(url, body, btn) {
+  btn.disabled = true;
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      alert("Action failed: " + (err.detail || err.error || res.status));
+    }
+  } finally {
+    btn.disabled = false;
+    refresh();
+  }
+}
+
+function decideReview(id, decision, btn) {
+  const operator = operatorName();
+  if (!operator) return;
+  const verb = decision === "approve" ? "Approve and ISOLATE this group (operator hold)" : "Dismiss this review";
+  if (!confirm(verb + "?")) return;
+  const note = prompt("Optional note:") || null;
+  postAction(`/api/reviews/${id}/${decision}`, { operator, note }, btn);
+}
+
+function releaseHold(agentId, btn) {
+  if (!confirm(`Release the operator hold and reinstate ${agentId}?`)) return;
+  postAction(`/api/isolated/${encodeURIComponent(agentId)}/release`, null, btn);
 }
 
 async function refresh() {

@@ -1,41 +1,44 @@
 import asyncio
 import itertools
 import time
-from contextlib import asynccontextmanager
 from collections import deque
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select
 
+import reviews
 import signals
+from models import CollusionReview
 from neurotrust_common import EventBus, get_logger, get_settings
+from neurotrust_common.db import Database
 from neurotrust_common.schemas import (
     AgentHeartbeat,
+    CollusionReviewDecided,
     AgentMetricsSample,
     AgentTaskOutcome,
     AnomalyScore,
     BehaviorFeatures,
     CollusionFlag,
     CollusionSignalScores,
+    TaskGraph,
 )
 
 SERVICE_NAME = "collusion_detection"
 SNAPSHOT_INTERVAL_S = 5  # matches the heartbeat cadence used as the sampling tick elsewhere
 ANALYSIS_INTERVAL_S = 30  # one "window" (ML doc §7) = one analysis pass
 HISTORY_CAP = 120
-GROUP_COOLDOWN_S = 180  # don't re-flag an unchanged group every single window once persisted
-PENDING_REVIEWS_CAP = 50
 
 settings = get_settings(SERVICE_NAME)
 log = get_logger(SERVICE_NAME, settings.log_level)
 bus = EventBus(settings.rabbitmq_url, SERVICE_NAME)
+db = Database(settings.postgres_dsn)
 
-# Everything here is in-memory only -- a restart loses recent correlation
-# history and starts the persistence counters over, which is an acceptable
-# tradeoff for a signal that's inherently about RECENT windows, not
-# long-term memory (unlike Bayesian trust). Keeps this service free of the
-# get-or-create/locking machinery every DB-backed service in this system
-# has needed fixes for.
+# Correlation history and persistence counters are in-memory on purpose: a
+# restart starting them over is fine for a signal about RECENT windows. The
+# human-review queue is NOT -- it lives in Postgres (collusion_reviews).
 _history: dict[str, deque] = {}
 _latest_anomaly: dict[str, float] = {}
 _latest_features: dict[str, dict] = {}
@@ -44,12 +47,16 @@ _latest_task: dict[str, str | None] = {}
 _comms_since_snapshot: dict[str, int] = {}
 _latest_outcome: dict[str, float] = {}
 _pair_trackers: dict[tuple[str, str], signals.PairTracker] = {}
-_group_last_flagged: dict[tuple[str, ...], float] = {}
-_pending_reviews: deque = deque(maxlen=PENDING_REVIEWS_CAP)
+_linked_pairs: set[tuple[str, str]] = set()  # from the task graph, order-independent
 
 
 def _pair_key(a: str, b: str) -> tuple[str, str]:
     return tuple(sorted((a, b)))
+
+
+async def on_task_graph(event: TaskGraph) -> None:
+    global _linked_pairs
+    _linked_pairs = {_pair_key(a, b) for a, b in event.edges}
 
 
 async def on_heartbeat(event: AgentHeartbeat) -> None:
@@ -102,7 +109,7 @@ async def _analysis_tick() -> None:
 
         for a, b in itertools.combinations(sorted(agent_ids), 2):
             key = _pair_key(a, b)
-            scores = signals.compute_pair_signals(list(_history[a]), list(_history[b]))
+            scores = signals.compute_pair_signals(list(_history[a]), list(_history[b]), linked=key in _linked_pairs)
             if scores is None:
                 continue
             tracker = _pair_trackers.get(key, signals.PairTracker())
@@ -126,10 +133,8 @@ async def _analysis_tick() -> None:
 
         for group in signals.connected_components(persisted_pairs):
             group_key = tuple(sorted(group))
-            last_flagged = _group_last_flagged.get(group_key)
-            if last_flagged is not None and time.monotonic() - last_flagged < GROUP_COOLDOWN_S:
+            if not await _may_flag(group_key):
                 continue
-            _group_last_flagged[group_key] = time.monotonic()
 
             group_pairs = [p for p in persisted_pairs if p[0] in group and p[1] in group]
             group_severity = sum(pair_scores[p].weighted_score() for p in group_pairs) / len(group_pairs)
@@ -150,7 +155,20 @@ async def _analysis_tick() -> None:
                 },
                 windows_persisted=windows_persisted,
             )
-            _pending_reviews.append(flag.model_dump(mode="json"))
+            async with db.session() as session:
+                session.add(
+                    CollusionReview(
+                        flagged_at=flag.ts,
+                        group_key=reviews.group_key(flag.group),
+                        group=flag.group,
+                        roles=flag.roles,
+                        group_severity=flag.group_severity,
+                        pair_scores={k: v.model_dump() for k, v in flag.pair_scores.items()},
+                        windows_persisted=flag.windows_persisted,
+                        status="pending",
+                    )
+                )
+                await session.commit()
             await bus.publish(flag)
             log.warning(
                 "collusion group flagged -- routed to human review, NOT auto-isolated",
@@ -158,9 +176,27 @@ async def _analysis_tick() -> None:
             )
 
 
+async def _may_flag(group: tuple[str, ...]) -> bool:
+    async with db.session() as session:
+        last = (
+            await session.execute(
+                select(CollusionReview)
+                .where(CollusionReview.group_key == reviews.group_key(list(group)))
+                .order_by(CollusionReview.flagged_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    if last is None:
+        return True
+    last_event_at = last.decided_at if last.status != "pending" and last.decided_at else last.flagged_at
+    return reviews.may_flag(last.status, last_event_at, datetime.now(timezone.utc))
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    await db.create_all()
     await bus.connect()
+    await bus.subscribe(["task.graph"], TaskGraph, on_task_graph)
     await bus.subscribe(["agent.heartbeat"], AgentHeartbeat, on_heartbeat)
     await bus.subscribe(["anomaly.score"], AnomalyScore, on_anomaly_score)
     await bus.subscribe(["behavior.features"], BehaviorFeatures, on_behavior_features)
@@ -173,6 +209,7 @@ async def lifespan(_: FastAPI):
     snapshot_task.cancel()
     analysis_task.cancel()
     await bus.close()
+    await db.dispose()
 
 
 app = FastAPI(title="Collusion Detection Service", lifespan=lifespan)
@@ -184,7 +221,7 @@ async def get_pairs():
     result = []
     for a, b in itertools.combinations(sorted(_history), 2):
         key = _pair_key(a, b)
-        scores = signals.compute_pair_signals(list(_history[a]), list(_history[b]))
+        scores = signals.compute_pair_signals(list(_history[a]), list(_history[b]), linked=key in _linked_pairs)
         tracker = _pair_trackers.get(key, signals.PairTracker())
         result.append(
             {
@@ -193,19 +230,86 @@ async def get_pairs():
                 "elevated_this_window": scores.is_elevated() if scores else False,
                 "consecutive_hits": tracker.consecutive_hits,
                 "persisted": signals.is_persisted(tracker),
+                "linked_in_task_graph": key in _linked_pairs,
             }
         )
     return result
 
 
+def _review_json(r: CollusionReview) -> dict:
+    return {
+        "id": r.id,
+        "ts": r.flagged_at.isoformat(),
+        "group": r.group,
+        "roles": r.roles,
+        "group_severity": r.group_severity,
+        "pair_scores": r.pair_scores,
+        "windows_persisted": r.windows_persisted,
+        "status": r.status,
+        "decided_by": r.decided_by,
+        "decided_at": r.decided_at.isoformat() if r.decided_at else None,
+        "note": r.note,
+    }
+
+
 @app.get("/reviews")
-async def get_pending_reviews():
+async def get_reviews(status: str = "pending", limit: int = 50):
     """Human-review queue (system doc §4.5: collusion routes to human
-    review, never auto-isolate). A full approval/override API is Control
-    Center scope -- not yet built (system doc §5, listed as future work
-    alongside the XAI dashboard) -- this is the read-only surface for it.
-    """
-    return list(_pending_reviews)
+    review, never auto-isolate). status=pending|approved|dismissed|all."""
+    async with db.session() as session:
+        stmt = select(CollusionReview).order_by(CollusionReview.flagged_at.desc()).limit(min(limit, 500))
+        if status != "all":
+            stmt = stmt.where(CollusionReview.status == status)
+        return [_review_json(r) for r in (await session.execute(stmt)).scalars()]
+
+
+class ReviewDecisionRequest(BaseModel):
+    operator: str
+    note: str | None = None
+
+
+async def _decide(review_id: int, decision: str, body: ReviewDecisionRequest) -> dict:
+    async with db.session() as session:
+        review = await session.get(CollusionReview, review_id, with_for_update=True)
+        if review is None:
+            raise HTTPException(404, f"review {review_id} not found")
+        if not reviews.can_decide(review.status):
+            raise HTTPException(409, f"review {review_id} is already {review.status}")
+        review.status = "approved" if decision == "approve" else "dismissed"
+        review.decided_by = body.operator
+        review.decided_at = datetime.now(timezone.utc)
+        review.note = body.note
+        await session.commit()
+        result = _review_json(review)
+    await bus.publish(
+        CollusionReviewDecided(
+            review_id=review_id,
+            group=result["group"],
+            roles=result["roles"],
+            decision=decision,
+            operator=body.operator,
+            note=body.note,
+        )
+    )
+    log.warning(
+        "collusion review decided",
+        extra={"trace": {"review_id": review_id, "decision": decision, "operator": body.operator, "group": result["group"]}},
+    )
+    return result
+
+
+@app.post("/reviews/{review_id}/approve")
+async def approve_review(review_id: int, body: ReviewDecisionRequest):
+    """Operator confirms collusion: the group is isolated on an operator
+    hold (no auto-reinstatement) via decision_engine."""
+    return await _decide(review_id, "approve", body)
+
+
+@app.post("/reviews/{review_id}/dismiss")
+async def dismiss_review(review_id: int, body: ReviewDecisionRequest):
+    """Operator says this is not collusion: close it and suppress re-flagging
+    the same group for reviews.DISMISS_SUPPRESS_S."""
+    return await _decide(review_id, "dismiss", body)
 
 
 @app.get("/health")

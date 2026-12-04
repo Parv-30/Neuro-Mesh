@@ -2,17 +2,19 @@
 doc §3, service #1), routing to the right internal service by name instead
 of every external client needing to know every service's address/port.
 
-Scope kept minimal: pure reverse-proxy routing, no auth/rate-limiting yet
--- those are natural follow-ups but not required to satisfy the "single
-entry point" requirement, and this is a student project, not a production
-deployment.
+Every proxied request needs a valid X-API-Key (keys from GATEWAY_API_KEYS)
+and is rate-limited per key (GATEWAY_RATE_PER_MIN / GATEWAY_BURST). /health
+stays open for container health checks.
 """
+import os
+
 from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
 
+import security
 from neurotrust_common import get_logger, get_settings
 
 SERVICE_NAME = "api_gateway"
@@ -40,10 +42,22 @@ _HOP_BY_HOP = {"host", "content-length", "connection", "transfer-encoding"}
 settings = get_settings(SERVICE_NAME)
 log = get_logger(SERVICE_NAME, settings.log_level)
 
+API_KEYS = security.parse_keys(os.environ.get("GATEWAY_API_KEYS"))
+limiter = security.RateLimiter(
+    rate_per_min=float(os.environ.get("GATEWAY_RATE_PER_MIN", security.DEFAULT_RATE_PER_MIN)),
+    burst=float(os.environ.get("GATEWAY_BURST", security.DEFAULT_BURST)),
+)
+
+
+def _json_error(status: int, message: str, headers: dict | None = None) -> Response:
+    return Response(content=f'{{"error": "{message}"}}', status_code=status, media_type="application/json", headers=headers)
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    log.info("api_gateway started")
+    if not API_KEYS:
+        log.error("GATEWAY_API_KEYS is empty -- every proxied request will be rejected")
+    log.info("api_gateway started", extra={"trace": {"keys_configured": len(API_KEYS)}})
     yield
 
 
@@ -57,12 +71,20 @@ async def health():
 
 @app.api_route("/{service}/{path:path}", methods=["GET", "POST", "PATCH", "PUT", "DELETE"])
 async def proxy(service: str, path: str, request: Request):
+    key = request.headers.get("x-api-key")
+    if not security.is_valid_key(key, API_KEYS):
+        return _json_error(401, "missing or invalid X-API-Key")
+    allowed, retry_after = limiter.check(key)
+    if not allowed:
+        return _json_error(429, "rate limit exceeded", headers={"Retry-After": str(max(1, round(retry_after)))})
+
     base_url = SERVICE_MAP.get(service)
     if base_url is None:
         return Response(content=f'{{"error": "unknown service \\"{service}\\""}}', status_code=404, media_type="application/json")
 
     target_url = f"{base_url}/{path}"
-    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP}
+    # never forward the gateway credential to internal services
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_BY_HOP | {"x-api-key"}}
     body = await request.body()
 
     async with httpx.AsyncClient(timeout=15) as client:

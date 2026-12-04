@@ -5,7 +5,7 @@ import httpx
 
 from model import NeuroTrustSimModel
 from neurotrust_common import EventBus, get_logger, get_settings
-from neurotrust_common.schemas import AgentHeartbeat, AgentMetricsSample, AgentTaskOutcome
+from neurotrust_common.schemas import AgentHeartbeat, AgentMetricsSample, AgentTaskOutcome, TaskGraph
 
 SERVICE_NAME = "mesa_sim"
 AGENT_REGISTRY_URL = "http://agent_registry:8000"
@@ -21,6 +21,18 @@ bus = EventBus(settings.rabbitmq_url, SERVICE_NAME)
 def _faulty_ids() -> set[str]:
     raw = os.environ.get("FAULTY_AGENT_IDS", "agent-worker-0")
     return {a.strip() for a in raw.split(",") if a.strip()}
+
+
+def _dependency_edges() -> list[tuple[str, str]]:
+    """DEPENDENCY_EDGES="up>down,up2>down2" -- default one real pipeline."""
+    raw = os.environ.get("DEPENDENCY_EDGES", "agent-worker-1>agent-worker-4")
+    edges = []
+    for part in raw.split(","):
+        if ">" in part:
+            up, down = (x.strip() for x in part.split(">", 1))
+            if up and down:
+                edges.append((up, down))
+    return edges
 
 
 def _colluding_ids() -> set[str]:
@@ -78,13 +90,21 @@ async def _publish_tick(client: httpx.AsyncClient, model: NeuroTrustSimModel) ->
 
         if agent.pending_outcome == "success":
             heartbeat_body["current_task"] = agent.current_task
+        heartbeat_body.update(
+            sender_id=agent.unique_id,
+            message_hash=agent.pending_message_hash,
+            task_id=agent.pending_task_id,
+            task_state=agent.pending_task_state,
+        )
         await client.post(
             f"{AGENT_REGISTRY_URL}/agents/{agent.unique_id}/heartbeat",
             json=heartbeat_body,
         )
         # agent_registry re-publishes AgentHeartbeat itself on that call,
         # so we only need to publish the outcome/metrics events here.
-        await bus.publish(AgentTaskOutcome(agent_id=agent.unique_id, outcome=agent.pending_outcome))
+        await bus.publish(
+            AgentTaskOutcome(agent_id=agent.unique_id, outcome=agent.pending_outcome, task_id=agent.pending_task_id)
+        )
         m = agent.pending_metrics
         await bus.publish(
             AgentMetricsSample(
@@ -106,6 +126,7 @@ async def main() -> None:
         fault_injection_delay_ticks=delay_ticks,
         colluding_agent_ids=_colluding_ids(),
         collusion_delay_ticks=collusion_delay_ticks,
+        dependency_edges=_dependency_edges(),
     )
 
     await bus.connect()
@@ -123,6 +144,8 @@ async def main() -> None:
             },
         )
         while True:
+            if model.tick_count % 12 == 0:  # re-announce every minute so late subscribers get it
+                await bus.publish(TaskGraph(edges=model.dependency_edges))
             model.step()
             await _publish_tick(client, model)
             await asyncio.sleep(TICK_INTERVAL_S)

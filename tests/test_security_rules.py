@@ -134,4 +134,31 @@ def test_check_impossible_transition_valid_sequence():
 
 def test_check_impossible_transition_skips_or_reverses_are_flagged():
     assert security_rules.check_impossible_transition("complete", "in_progress") is True
-    assert security_rules.check_impossible_transition("failed", "assigned") is True
+    assert security_rules.check_impossible_transition("complete", "failed") is True
+    assert security_rules.check_impossible_transition("assigned", "assigned") is False  # repeat, not a jump
+
+
+def test_failed_task_may_be_retried():
+    assert security_rules.check_impossible_transition("failed", "in_progress") is False
+    assert security_rules.check_impossible_transition("failed", "complete") is False
+
+
+def test_same_state_repeated_is_not_a_transition():
+    assert security_rules.check_impossible_transition("in_progress", "in_progress") is False
+
+
+def test_prune_message_hashes_drops_old_entries():
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    hashes = {
+        "old": (now - timedelta(seconds=security_rules.REPLAY_WINDOW_S + 1)).isoformat(),
+        "new": (now - timedelta(seconds=5)).isoformat(),
+    }
+    assert set(security_rules.prune_message_hashes(hashes, now)) == {"new"}
+
+
+def test_cap_task_outcomes_keeps_newest():
+    outcomes = {f"t{i}": "success" for i in range(security_rules.TASK_OUTCOME_HISTORY_CAP + 50)}
+    capped = security_rules.cap_task_outcomes(outcomes)
+    assert len(capped) == security_rules.TASK_OUTCOME_HISTORY_CAP
+    assert f"t{security_rules.TASK_OUTCOME_HISTORY_CAP + 49}" in capped and "t0" not in capped

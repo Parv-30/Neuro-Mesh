@@ -36,6 +36,7 @@ _models: dict[str, autoencoder.Autoencoder] = {}
 _iso_models: dict[str, IsolationForest] = {}
 _anomaly_persistence: dict[str, autoencoder.AnomalyPersistence] = {}
 _last_buffered_ts: dict[str, float] = {}
+_train_samples: dict[str, int] = {}  # samples each local model was trained on (FedAvg weighting)
 
 # Federated fallback (ML doc §8/system doc §4.6): a merged model built
 # from every agent's local weights (never raw data) by federated_learning,
@@ -65,6 +66,7 @@ def _retrain(state: AnomalyState) -> None:
     profile = autoencoder.train(state.training_buffer)
     _models[state.agent_id] = profile.model
     _iso_models[state.agent_id] = isolation_forest.train(state.training_buffer)
+    _train_samples[state.agent_id] = len(state.training_buffer)
     state.trained = True
     state.mean_error = profile.mean_error
     state.std_error = profile.std_error
@@ -263,7 +265,10 @@ async def export_models():
     """federated_learning's per-round pull -- weights only, matching
     system doc §4.6: 'sends only model weight updates (not raw logs)'.
     """
-    return {agent_id: autoencoder.state_dict_to_json(model) for agent_id, model in _models.items()}
+    return {
+        agent_id: {"state_dict": autoencoder.state_dict_to_json(model), "samples": _train_samples.get(agent_id, 1)}
+        for agent_id, model in _models.items()
+    }
 
 
 class ImportFederatedRequest(BaseModel):
