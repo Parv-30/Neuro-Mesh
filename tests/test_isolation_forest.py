@@ -59,3 +59,11 @@ def test_normalize_for_fusion_higher_for_outlier_than_typical():
     typical_score = isolation_forest.normalize_for_fusion(model, _normal_vector())
     outlier_score = isolation_forest.normalize_for_fusion(model, [0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1])
     assert outlier_score > typical_score
+
+
+def test_normalize_for_fusion_keeps_typical_samples_below_watch_band():
+    random.seed(3)
+    model = isolation_forest.train([_normal_vector() for _ in range(80)], random_state=3)
+    scores = [isolation_forest.normalize_for_fusion(model, _normal_vector()) for _ in range(200)]
+    # inliers are capped at 0.4; only the ~contamination share may exceed it
+    assert sum(s > 0.4 for s in scores) / len(scores) < 0.15

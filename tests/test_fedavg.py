@@ -85,9 +85,10 @@ def test_gru_state_dict_roundtrip_preserves_weights():
 
 
 def test_gru_build_windows_shapes():
-    buffer = [[float(i)] * model_gru.FEATURE_DIM for i in range(25)]
+    n = model_gru.SEQUENCE_LENGTH + model_gru.HORIZON_K + 5
+    buffer = [[float(i)] * model_gru.FEATURE_DIM for i in range(n)]
     X, y = model_gru.build_windows(buffer)
-    assert len(X) == 25 - model_gru.SEQUENCE_LENGTH - model_gru.HORIZON_K + 1
+    assert len(X) == n - model_gru.SEQUENCE_LENGTH - model_gru.HORIZON_K + 1
     assert len(X[0]) == model_gru.SEQUENCE_LENGTH
 
 

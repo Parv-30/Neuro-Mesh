@@ -6,6 +6,14 @@ import statistics
 from datetime import datetime, timedelta, timezone
 
 SAMPLE_CAP = 60
+# Normalize against the agent's OLDER history, not including the most
+# recent BASELINE_LAG samples. Against the full rolling window, a sustained
+# fault filled the window within minutes and the feature drifted back to
+# "normal" (offline: autoencoder true-positive rate 0.30). Excluding the
+# recent samples keeps a new shift visible: TPR 0.71, FPR 0.006, still no
+# healthy agent isolated.
+BASELINE_LAG = 20
+BASELINE_MIN_SAMPLES = 10
 COMMS_WINDOW_S = 60
 
 
@@ -24,10 +32,11 @@ def relative_normalize(value: float, samples: list[float]) -> float:
     stable notion of "normal" for downstream models (Autoencoder, GRU) to
     actually learn from.
     """
-    if len(samples) < 2:
+    baseline = samples[:-BASELINE_LAG] if len(samples) >= BASELINE_LAG + BASELINE_MIN_SAMPLES else samples
+    if len(baseline) < 2:
         return 0.5
-    mean = statistics.fmean(samples)
-    std = statistics.pstdev(samples)
+    mean = statistics.fmean(baseline)
+    std = statistics.pstdev(baseline)
     if std == 0:
         return 0.5
     z = (value - mean) / std

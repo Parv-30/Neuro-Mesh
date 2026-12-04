@@ -43,5 +43,10 @@ def is_anomalous(model: IsolationForest, vector: list[float]) -> bool:
 
 
 def normalize_for_fusion(model: IsolationForest, vector: list[float]) -> float:
+    """Same scale as autoencoder.normalize_for_fusion: inliers (raw >= 0)
+    stay at or below 0.4, the decision boundary maps to 0.5, outliers rise
+    toward 1. Previously inliers near the boundary scored ~0.5.
+    """
     raw = model.decision_function([vector])[0]  # positive=normal, negative=anomalous
-    return 1.0 / (1.0 + math.exp(raw * FUSION_SIGMOID_STEEPNESS))
+    squashed = 1.0 / (1.0 + math.exp(raw * FUSION_SIGMOID_STEEPNESS))
+    return 0.8 * squashed if raw >= 0 else squashed

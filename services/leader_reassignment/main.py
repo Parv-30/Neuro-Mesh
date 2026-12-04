@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
+import selection
 from neurotrust_common import EventBus, get_logger, get_settings
 from neurotrust_common.schemas import AgentRoleChangeRequested, DecisionAction
 
@@ -15,23 +16,28 @@ log = get_logger(SERVICE_NAME, settings.log_level)
 bus = EventBus(settings.rabbitmq_url, SERVICE_NAME)
 
 
-async def _best_candidate(client: httpx.AsyncClient, exclude_agent_id: str) -> str | None:
-    """Rank remaining team agents by trust score (system doc §4.8).
-    Capability matching is deferred -- M1 has a single flat team.
+async def _candidate_scores(client: httpx.AsyncClient, exclude_agent_id: str) -> dict[str, float]:
+    """Trust score of every active worker except the outgoing leader
+    (system doc §4.8). Capability matching is deferred -- one flat team.
     """
     resp = await client.get(f"{AGENT_REGISTRY_URL}/agents", params={"role": "worker", "status": "active"})
     resp.raise_for_status()
-    candidates = [a for a in resp.json() if a["agent_id"] != exclude_agent_id]
-    if not candidates:
-        return None
+    scores: dict[str, float] = {}
+    for candidate in resp.json():
+        agent_id = candidate["agent_id"]
+        if agent_id == exclude_agent_id:
+            continue
+        trust_resp = await client.get(f"{TRUST_PREDICTION_URL}/trust/{agent_id}")
+        scores[agent_id] = trust_resp.json()["trust_score"] if trust_resp.status_code == 200 else 0.5
+    return scores
 
-    best_id, best_score = None, -1.0
-    for candidate in candidates:
-        trust_resp = await client.get(f"{TRUST_PREDICTION_URL}/trust/{candidate['agent_id']}")
-        score = trust_resp.json()["trust_score"] if trust_resp.status_code == 200 else 0.5
-        if score > best_score:
-            best_id, best_score = candidate["agent_id"], score
-    return best_id
+
+async def _is_vacated(client: httpx.AsyncClient, agent_id: str) -> bool:
+    """The seat is empty when the outgoing leader is isolated (or gone)."""
+    resp = await client.get(f"{AGENT_REGISTRY_URL}/agents/{agent_id}")
+    if resp.status_code != 200:
+        return True
+    return resp.json()["status"] != "active"
 
 
 async def on_decision(event: DecisionAction) -> None:
@@ -39,10 +45,19 @@ async def on_decision(event: DecisionAction) -> None:
         return
 
     async with httpx.AsyncClient(timeout=10) as client:
-        promoted = await _best_candidate(client, exclude_agent_id=event.agent_id)
-        if promoted is None:
-            log.warning("no candidate available for leader reassignment", extra={"trace": {"agent_id": event.agent_id}})
-            return
+        scores = await _candidate_scores(client, exclude_agent_id=event.agent_id)
+        # isolation publishes its own AgentIsolationRequested before this
+        # decision; the rule string is a fallback in case registry hasn't
+        # applied it yet
+        vacated = "isolated" in event.rule or await _is_vacated(client, event.agent_id)
+
+    promoted = selection.choose_new_leader(scores, vacated=vacated)
+    if promoted is None:
+        log.warning(
+            "leader kept: no candidate meets the leader threshold",
+            extra={"trace": {"agent_id": event.agent_id, "candidates": scores, "vacated": vacated}},
+        )
+        return
 
     # Role change is a write/trigger, not a query -- flows through the
     # event bus (system doc §2/§12) rather than a direct PATCH; the
@@ -52,7 +67,16 @@ async def on_decision(event: DecisionAction) -> None:
 
     log.info(
         "leader reassigned",
-        extra={"trace": {"demoted": event.agent_id, "promoted": promoted, "rule": event.rule, "inputs": event.inputs}},
+        extra={
+            "trace": {
+                "demoted": event.agent_id,
+                "promoted": promoted,
+                "promoted_trust": scores[promoted],
+                "vacated": vacated,
+                "rule": event.rule,
+                "inputs": event.inputs,
+            }
+        },
     )
 
 

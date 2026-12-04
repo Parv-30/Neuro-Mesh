@@ -57,3 +57,13 @@ def test_task_completion_rate_no_tasks_defaults_to_midpoint():
 
 def test_task_completion_rate_basic():
     assert features.task_completion_rate(3, 4) == 0.75
+
+
+def test_sustained_shift_stays_visible_with_lagged_baseline():
+    import random
+    random.seed(0)
+    healthy = [random.gauss(120, 15) for _ in range(40)]
+    faulty = [random.gauss(400, 60) for _ in range(20)]
+    samples = healthy + faulty
+    # 20 samples into a fault the latest reading still looks clearly abnormal
+    assert features.relative_normalize(samples[-1], samples) > 0.95

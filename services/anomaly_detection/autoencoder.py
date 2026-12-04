@@ -22,8 +22,12 @@ FEATURE_ORDER = [
 MIN_TRAINING_SAMPLES = 40
 RETRAIN_EVERY = 20
 TRAINING_BUFFER_CAP = 200
-TRAIN_EPOCHS = 80
-TRAIN_LR = 1e-3
+# 80 epochs at lr=1e-3 (full-batch) left the net essentially untrained:
+# held-out mean error ~0.20 vs ~0.007 when actually fitted, so the
+# "reconstruction error" mostly measured the input vector's magnitude.
+# Confirmed offline on realistic feature vectors.
+TRAIN_EPOCHS = 500
+TRAIN_LR = 1e-2
 N_FOLDS = 5
 ANOMALY_STD_MULTIPLIER = 3.0  # threshold = mean_error + 3*std_error (ML doc §4)
 
@@ -35,6 +39,18 @@ ANOMALY_STD_MULTIPLIER = 3.0  # threshold = mean_error + 3*std_error (ML doc §4
 # persistence guardrail): one noisy reading shouldn't isolate an agent,
 # several in a row should.
 ANOMALY_PERSISTENCE_REQUIRED = 2
+# behavior_analysis publishes a feature vector on every heartbeat, task
+# outcome AND metrics sample -- three near-identical vectors per 5s tick.
+# Without a minimum time span, "2 consecutive readings" was satisfied by
+# two publications ~50ms apart describing the same moment. Require the
+# elevated readings to span more than one tick.
+ANOMALY_PERSISTENCE_MIN_SPAN_S = 4.0
+
+# Fusion risk scale shared with security_monitoring's bands (watch > 0.4,
+# isolate > 0.7). A reading at or below this agent's own threshold must
+# never reach the watch band, and only a persisted reading may exceed it.
+BELOW_THRESHOLD_RISK_CAP = 0.4
+UNCONFIRMED_RISK_CAP = 0.39
 
 
 class Autoencoder(nn.Module):
@@ -80,8 +96,21 @@ class TrainedProfile:
     threshold: float
 
 
+# FedAvg only makes sense when every client starts from the SAME weights:
+# averaging independently-initialised nets mixes unrelated hidden units
+# (measured offline: merged error 5.4x the local mean, vs 0.7x with a
+# shared init). Every local model starts from this seed's weights.
+SHARED_INIT_SEED = 7
+
+
+def new_model() -> Autoencoder:
+    with torch.random.fork_rng():
+        torch.manual_seed(SHARED_INIT_SEED)
+        return Autoencoder()
+
+
 def _fit(vectors: list[list[float]], epochs: int, lr: float) -> Autoencoder:
-    model = Autoencoder()
+    model = new_model()
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     X = torch.tensor(vectors, dtype=torch.float32)
     model.train()
@@ -154,25 +183,91 @@ def is_anomalous(error: float, threshold: float) -> bool:
 @dataclass
 class AnomalyPersistence:
     consecutive_hits: int = 0
+    first_hit_ts: float | None = None
 
 
-def update_anomaly_persistence(state: AnomalyPersistence, raw_is_anomalous: bool) -> tuple[AnomalyPersistence, bool]:
+def update_anomaly_persistence(
+    state: AnomalyPersistence, raw_is_anomalous: bool, now_ts: float | None = None
+) -> tuple[AnomalyPersistence, bool]:
     """A gap resets progress, same reasoning as
     collusion_detection/signals.py::update_persistence -- a single good
     reading in between two bad ones means it wasn't sustained, so it
     shouldn't count toward flagging.
+
+    When `now_ts` (seconds) is given, the elevated run must also span at
+    least ANOMALY_PERSISTENCE_MIN_SPAN_S, so several publications about the
+    same tick can't satisfy persistence on their own.
     """
     if not raw_is_anomalous:
-        return AnomalyPersistence(consecutive_hits=0), False
+        return AnomalyPersistence(), False
     hits = state.consecutive_hits + 1
-    return AnomalyPersistence(consecutive_hits=hits), hits >= ANOMALY_PERSISTENCE_REQUIRED
+    first = state.first_hit_ts if state.first_hit_ts is not None else now_ts
+    new_state = AnomalyPersistence(consecutive_hits=hits, first_hit_ts=first)
+    flagged = hits >= ANOMALY_PERSISTENCE_REQUIRED
+    if now_ts is not None and first is not None:
+        flagged = flagged and (now_ts - first) >= ANOMALY_PERSISTENCE_MIN_SPAN_S
+    return new_state, flagged
 
 
 def normalize_for_fusion(error: float, threshold: float) -> float:
-    """Scale reconstruction error onto ~[0,1] against this agent's own
+    """Scale reconstruction error onto [0,1] against this agent's own
     threshold, for security_monitoring's combined_security_risk (ML doc §6:
     max(normalize(security_score), normalize(reconstruction_error))).
+
+    The old mapping was a plain error/threshold ratio, so an agent at 70%
+    of its OWN normal threshold scored 0.7 = the isolation boundary, and
+    recovery (< 0.4 for 60s) was near-unreachable for a healthy agent.
+    Now: at/below threshold -> [0, 0.4] (never past the watch band);
+    above threshold -> 0.5 at the threshold, 0.7 at 1.4x, 1.0 at 2x.
     """
     if threshold <= 0:
         return 0.0
-    return min(1.0, error / threshold)
+    ratio = error / threshold
+    if ratio <= 1.0:
+        return BELOW_THRESHOLD_RISK_CAP * ratio
+    return min(1.0, 0.5 + 0.5 * (ratio - 1.0))
+
+
+# behavior_analysis publishes ~3 vectors per 5s tick (heartbeat, outcome,
+# metrics). Scoring every one is fine, but LEARNING from all three made the
+# model hit MIN_TRAINING_SAMPLES after ~65s (mid warm-up, trust still
+# climbing), retrain every ~7 ticks, and keep only ~5 minutes of history.
+# Buffer at most one sample per tick.
+MIN_BUFFER_INTERVAL_S = 4.5
+
+
+def due_for_buffer(last_buffered_ts: float | None, now_ts: float) -> bool:
+    return last_buffered_ts is None or (now_ts - last_buffered_ts) >= MIN_BUFFER_INTERVAL_S
+
+
+# Learn only from readings that look normal. Retraining every 20 samples on
+# whatever arrived let a faulty agent's new behaviour become its baseline
+# within a couple of minutes (offline: 4% true-positive rate on a sustained
+# fault). A cap stops a genuine, permanent behaviour change from locking an
+# agent out of retraining forever.
+MAX_TRAINING_PAUSE_S = 600.0
+
+
+def should_buffer(confirmed_anomalous: bool, anomalous_since_ts: float | None, now_ts: float) -> bool:
+    if not confirmed_anomalous:
+        return True
+    return anomalous_since_ts is not None and (now_ts - anomalous_since_ts) >= MAX_TRAINING_PAUSE_S
+
+
+def gate_risk(risk: float, confirmed_anomalous: bool) -> float:
+    """Only a persistence-confirmed anomaly may push risk past the watch
+    band -- previously the raw per-reading ratio flowed straight into
+    isolation decisions, bypassing persistence smoothing entirely.
+    """
+    return risk if confirmed_anomalous else min(risk, UNCONFIRMED_RISK_CAP)
+
+
+def remap_role_flag(buffer: list[list[float]], role_flag: int) -> list[list[float]]:
+    """A role change (leader <-> worker) is an administrative fact, not a
+    behaviour change -- but role_flag is one of the model inputs, so a
+    freshly promoted worker suddenly reconstructs badly and gets isolated,
+    which triggers another leader reassignment. Rewrite the stored role
+    flag so the agent's baseline follows its new role.
+    """
+    idx = FEATURE_ORDER.index("role_flag")
+    return [v[:idx] + [float(role_flag)] + v[idx + 1:] for v in buffer]

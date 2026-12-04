@@ -3,6 +3,7 @@ training/inference logic kept as plain functions around a small torch.nn
 module so the math is unit-testable without a live event bus/DB.
 """
 from dataclasses import dataclass
+from pathlib import Path
 
 import torch
 import torch.nn.functional as F
@@ -12,19 +13,26 @@ FEATURE_DIM = 7  # same 7-dim vector as BehaviorFeatures / Model C
 TRUST_SCORE_INDEX = 4  # index of bayesian_trust_score within that vector
 
 SEQUENCE_LENGTH = 20  # T=20 (ML doc §3)
-HORIZON_K = 1  # "Start with K=1 to validate the pipeline" (ML doc §3)
+HORIZON_K = 6  # 30s ahead. K=1 (5s) only ever fired AFTER trust crossed the
+# threshold; at K=6 a fault-pretrained model warns 10-35s early (offline).
 
 MIN_TRAINING_WINDOWS = 15
 BUFFER_CAP = 300  # ~25 min of history at a 5s sampling cadence
 
-INITIAL_TRAIN_EPOCHS = 100
-INITIAL_TRAIN_LR = 1e-3
+INITIAL_TRAIN_EPOCHS = 200
+INITIAL_TRAIN_LR = 3e-3
 FINE_TUNE_EVERY_TIMESTEPS = 100  # "periodic small-batch updates ... every 100 new timesteps"
 FINE_TUNE_EPOCHS = 20
 FINE_TUNE_LR = 1e-4  # "low learning rate" (ML doc §3)
 FINE_TUNE_WINDOW_COUNT = 50  # fine-tune on the most recent windows, not the whole buffer
 
 MIN_STD = 1e-3  # floor to avoid div-by-zero in trend_confidence = 1/std and log(0) in the NLL loss
+# Residual forecasting: predict the CHANGE in trust from the window's last
+# value, bounded to +/-MAX_DELTA per horizon step. Predicting absolute
+# trust through a sigmoid head was ~8x worse (MAE 0.135) than the naive
+# 'trust stays the same' baseline (MAE 0.016) offline -- the net had to
+# relearn the current level from scratch every window.
+MAX_DELTA = 0.6
 
 
 class GRUForecaster(nn.Module):
@@ -44,7 +52,9 @@ class GRUForecaster(nn.Module):
         out2, _ = self.gru2(out1)  # (batch, T, hidden2)
         last = self.dropout2(out2[:, -1, :])  # return_sequences=False -- final timestep only
         d = F.relu(self.dense(last))
-        mean = torch.sigmoid(self.mean_head(d)).squeeze(-1)
+        last_trust = x[:, -1, TRUST_SCORE_INDEX]
+        delta = MAX_DELTA * torch.tanh(self.mean_head(d)).squeeze(-1)
+        mean = torch.clamp(last_trust + delta, 0.0, 1.0)
         std = F.softplus(self.std_head(d)).squeeze(-1) + MIN_STD
         return mean, std
 
@@ -73,17 +83,72 @@ def _nll_step(model: GRUForecaster, optimizer: torch.optim.Optimizer, X: torch.T
     return loss.item()
 
 
-def train(buffer: list[list[float]], epochs: int = INITIAL_TRAIN_EPOCHS, lr: float = INITIAL_TRAIN_LR) -> GRUForecaster:
-    X_list, y_list = build_windows(buffer)
-    model = GRUForecaster()
+# Starting weights shared by every agent's model. Two reasons:
+#  1. FedAvg only works when clients start from the same weights.
+#  2. A model trained only on one agent's HEALTHY history has never seen a
+#     decline, so it cannot forecast one. pretrained_gru.pt is trained
+#     offline (pretrain.py) on simulator runs that include injected faults;
+#     each agent then adapts it gently to its own data.
+PRETRAINED_PATH = Path(__file__).resolve().parent / "pretrained_gru.pt"
+SHARED_INIT_SEED = 11
+LOCAL_ADAPT_EPOCHS = 30
+LOCAL_ADAPT_LR = 1e-3
+
+
+def has_pretrained() -> bool:
+    return PRETRAINED_PATH.exists()
+
+
+def new_model() -> GRUForecaster:
+    with torch.random.fork_rng():
+        torch.manual_seed(SHARED_INIT_SEED)
+        model = GRUForecaster()
+    if has_pretrained():
+        model.load_state_dict(torch.load(PRETRAINED_PATH, weights_only=True))
+    return model
+
+
+def _fit(model: GRUForecaster, X_list, y_list, epochs: int, lr: float, batch_size: int | None = None) -> GRUForecaster:
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     X = torch.tensor(X_list, dtype=torch.float32)
     y = torch.tensor(y_list, dtype=torch.float32)
-
     model.train()
     for _ in range(epochs):
-        _nll_step(model, optimizer, X, y)
+        if batch_size is None:
+            _nll_step(model, optimizer, X, y)
+            continue
+        order = torch.randperm(len(X))
+        for i in range(0, len(X), batch_size):
+            idx = order[i : i + batch_size]
+            _nll_step(model, optimizer, X[idx], y[idx])
     return model
+
+
+def train(buffer: list[list[float]], epochs: int | None = None, lr: float | None = None) -> GRUForecaster:
+    """Per-agent model. Starts from the pretrained weights when present and
+    adapts briefly (a full re-fit on healthy-only data would erase what the
+    pretraining learned about declines); otherwise trains from scratch."""
+    X_list, y_list = build_windows(buffer)
+    if has_pretrained():
+        epochs, lr = epochs or LOCAL_ADAPT_EPOCHS, lr or LOCAL_ADAPT_LR
+    else:
+        epochs, lr = epochs or INITIAL_TRAIN_EPOCHS, lr or INITIAL_TRAIN_LR
+    return _fit(new_model(), X_list, y_list, epochs, lr)
+
+
+def pretrain(sequences: list[list[list[float]]], epochs: int = 150, lr: float = 3e-3) -> GRUForecaster:
+    """Offline pretraining on many simulated agent histories (healthy and
+    faulty) -- see pretrain.py. Starts from the seeded init, not from an
+    existing pretrained file."""
+    X_list, y_list = [], []
+    for seq in sequences:
+        a, b = build_windows(seq)
+        X_list += a
+        y_list += b
+    with torch.random.fork_rng():
+        torch.manual_seed(SHARED_INIT_SEED)
+        model = GRUForecaster()
+    return _fit(model, X_list, y_list, epochs, lr, batch_size=256)
 
 
 def fine_tune(

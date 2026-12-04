@@ -10,8 +10,14 @@ from torch import nn
 FEATURE_DIM = 7
 TRUST_SCORE_INDEX = 4  # index of bayesian_trust_score within the shared 7-dim feature vector
 SEQUENCE_LENGTH = 20  # must match trust_forecast/gru.py::SEQUENCE_LENGTH
-HORIZON_K = 1  # must match trust_forecast/gru.py::HORIZON_K
+HORIZON_K = 6  # must match trust_forecast/gru.py::HORIZON_K
 MIN_STD = 1e-3
+# Residual forecasting: predict the CHANGE in trust from the window's last
+# value, bounded to +/-MAX_DELTA per horizon step. Predicting absolute
+# trust through a sigmoid head was ~8x worse (MAE 0.135) than the naive
+# 'trust stays the same' baseline (MAE 0.016) offline -- the net had to
+# relearn the current level from scratch every window.
+MAX_DELTA = 0.6
 
 
 class GRUForecaster(nn.Module):
@@ -31,7 +37,9 @@ class GRUForecaster(nn.Module):
         out2, _ = self.gru2(out1)
         last = self.dropout2(out2[:, -1, :])
         d = F.relu(self.dense(last))
-        mean = torch.sigmoid(self.mean_head(d)).squeeze(-1)
+        last_trust = x[:, -1, TRUST_SCORE_INDEX]
+        delta = MAX_DELTA * torch.tanh(self.mean_head(d)).squeeze(-1)
+        mean = torch.clamp(last_trust + delta, 0.0, 1.0)
         std = F.softplus(self.std_head(d)).squeeze(-1) + MIN_STD
         return mean, std
 

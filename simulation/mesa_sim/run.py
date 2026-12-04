@@ -10,8 +10,8 @@ from neurotrust_common.schemas import AgentHeartbeat, AgentMetricsSample, AgentT
 SERVICE_NAME = "mesa_sim"
 AGENT_REGISTRY_URL = "http://agent_registry:8000"
 TICK_INTERVAL_S = 5  # matches the heartbeat cadence in system doc §4.1
-FAULT_INJECTION_DELAY_S = 90  # normal warm-up before a faulty agent's fault activates
-COLLUSION_DELAY_S = 90  # normal warm-up before colluding agents start correlating
+FAULT_INJECTION_DELAY_S = 240  # normal warm-up: AE needs ~70s, GRU ~175s, first FedAvg round ~90-180s
+COLLUSION_DELAY_S = 240  # same warm-up as faults, so every model trains on clean data first
 
 settings = get_settings(SERVICE_NAME)
 log = get_logger(SERVICE_NAME, settings.log_level)

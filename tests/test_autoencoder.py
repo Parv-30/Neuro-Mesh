@@ -193,5 +193,69 @@ def test_normalize_for_fusion_zero_threshold_is_safe():
     assert autoencoder.normalize_for_fusion(error=0.5, threshold=0.0) == 0.0
 
 
-def test_normalize_for_fusion_proportional_below_threshold():
-    assert autoencoder.normalize_for_fusion(error=0.5, threshold=1.0) == 0.5
+def test_normalize_for_fusion_below_threshold_never_reaches_watch_band():
+    # Regression: the old error/threshold ratio scored a healthy agent at
+    # 70-90% of its own threshold as 0.7-0.9 -> isolated with no anomaly.
+    assert autoencoder.normalize_for_fusion(error=0.9, threshold=1.0) < 0.4
+    assert autoencoder.normalize_for_fusion(error=1.0, threshold=1.0) <= 0.4
+
+
+def test_normalize_for_fusion_scale_above_threshold():
+    assert autoencoder.normalize_for_fusion(error=1.0001, threshold=1.0) > 0.5 - 1e-3
+    assert abs(autoencoder.normalize_for_fusion(error=1.4, threshold=1.0) - 0.7) < 1e-9
+    assert autoencoder.normalize_for_fusion(error=2.0, threshold=1.0) == 1.0
+
+
+def test_gate_risk_caps_unconfirmed_readings_below_watch():
+    assert autoencoder.gate_risk(0.95, confirmed_anomalous=False) < 0.4
+    assert autoencoder.gate_risk(0.95, confirmed_anomalous=True) == 0.95
+    assert autoencoder.gate_risk(0.1, confirmed_anomalous=False) == 0.1
+
+
+def test_persistence_same_tick_publications_do_not_flag():
+    # behavior_analysis publishes ~3 vectors per tick, ~50ms apart
+    state = autoencoder.AnomalyPersistence()
+    for t in (100.00, 100.05, 100.10):
+        state, flagged = autoencoder.update_anomaly_persistence(state, True, now_ts=t)
+        assert flagged is False
+
+
+def test_persistence_across_ticks_flags():
+    state = autoencoder.AnomalyPersistence()
+    state, _ = autoencoder.update_anomaly_persistence(state, True, now_ts=100.0)
+    state, flagged = autoencoder.update_anomaly_persistence(state, True, now_ts=105.0)
+    assert flagged is True
+
+
+def test_remap_role_flag_rewrites_only_role_column():
+    buf = [[0.9, 0.5, 1.0, 0.5, 0.9, 0.97, 0.0], [0.8, 0.4, 1.0, 0.6, 0.85, 0.96, 0.0]]
+    out = autoencoder.remap_role_flag(buf, 1)
+    assert [v[-1] for v in out] == [1.0, 1.0]
+    assert [v[:-1] for v in out] == [v[:-1] for v in buf]
+
+
+def test_trained_model_actually_fits_normal_data():
+    # Regression: 80 epochs @ lr=1e-3 left the net ~untrained (held-out
+    # mean error ~0.2 on [0,1] features, i.e. it was measuring |x|^2).
+    import random
+    random.seed(1)
+    data = [[random.gauss(0.92, 0.03), random.random(), 1.0, random.random(), random.gauss(0.9, 0.02), random.gauss(0.97, 0.01), 0.0] for _ in range(60)]
+    profile = autoencoder.train(data)
+    assert profile.mean_error < 0.05
+
+
+def test_new_model_is_identical_across_agents():
+    a, b = autoencoder.new_model().state_dict(), autoencoder.new_model().state_dict()
+    assert all(torch.equal(a[k], b[k]) for k in a)
+
+
+def test_learning_paused_during_confirmed_anomaly_then_resumes_after_cap():
+    assert autoencoder.should_buffer(False, None, 100.0) is True
+    assert autoencoder.should_buffer(True, 100.0, 160.0) is False
+    assert autoencoder.should_buffer(True, 100.0, 100.0 + autoencoder.MAX_TRAINING_PAUSE_S) is True
+
+
+def test_buffer_at_most_once_per_tick():
+    assert autoencoder.due_for_buffer(None, 0.0) is True
+    assert autoencoder.due_for_buffer(100.0, 100.1) is False
+    assert autoencoder.due_for_buffer(100.0, 105.0) is True

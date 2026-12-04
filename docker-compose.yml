@@ -229,9 +229,9 @@ services:
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
       N_WORKERS: "5"
       FAULTY_AGENT_IDS: "agent-worker-0"
-      FAULT_INJECTION_DELAY_S: "60"
+      FAULT_INJECTION_DELAY_S: "240"
       COLLUDING_AGENT_IDS: "agent-worker-2,agent-worker-3"
-      COLLUSION_DELAY_S: "60"
+      COLLUSION_DELAY_S: "240"
     depends_on:
       rabbitmq:
         condition: service_healthy

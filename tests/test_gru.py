@@ -76,3 +76,20 @@ def test_trend_confidence_is_inverse_of_std():
 
 def test_trend_confidence_floors_std_to_avoid_div_by_zero():
     assert gru.trend_confidence(0.0) == 1.0 / gru.MIN_STD
+
+
+def test_new_model_is_identical_across_agents():
+    # FedAvg needs every client to start from the same weights
+    a, b = gru.new_model().state_dict(), gru.new_model().state_dict()
+    assert all(torch.equal(a[k], b[k]) for k in a)
+
+
+def test_pretrained_weights_ship_with_the_service():
+    assert gru.has_pretrained(), "run services/trust_forecast/pretrain.py"
+
+
+def test_forecast_is_residual_from_last_trust():
+    # a flat, steady window should forecast close to its current trust level
+    window = [[0.9, 0.5, 1.0, 0.5, 0.8, 0.99, 0.0]] * gru.SEQUENCE_LENGTH
+    pred = gru.predict(gru.new_model(), window)
+    assert abs(pred.mean - 0.8) < 0.15

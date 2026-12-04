@@ -35,6 +35,7 @@ _agent_locks = KeyedLock()
 _models: dict[str, autoencoder.Autoencoder] = {}
 _iso_models: dict[str, IsolationForest] = {}
 _anomaly_persistence: dict[str, autoencoder.AnomalyPersistence] = {}
+_last_buffered_ts: dict[str, float] = {}
 
 # Federated fallback (ML doc §8/system doc §4.6): a merged model built
 # from every agent's local weights (never raw data) by federated_learning,
@@ -81,22 +82,79 @@ def _retrain(state: AnomalyState) -> None:
     )
 
 
+def _score(agent_id: str, vector: list[float], own_trained: bool, threshold: float):
+    """Returns (error, threshold, raw_anomalous, risk, used_model)."""
+    if own_trained and agent_id in _models:
+        error = autoencoder.reconstruction_error(_models[agent_id], vector)
+        raw_anomalous = autoencoder.is_anomalous(error, threshold)
+        risk = autoencoder.normalize_for_fusion(error, threshold)
+        if agent_id in _iso_models:
+            # Isolation Forest complement (Model C+): strong at point
+            # anomalies, where the Autoencoder alone was weak. Combined via
+            # max(), the same fusion operator ML doc §6 uses elsewhere.
+            iso_model = _iso_models[agent_id]
+            raw_anomalous = raw_anomalous or isolation_forest.is_anomalous(iso_model, vector)
+            risk = max(risk, isolation_forest.normalize_for_fusion(iso_model, vector))
+        return error, threshold, raw_anomalous, risk, "own"
+    if _federated_model is not None:
+        # Data-sparse agent: fall back to the validated federated model
+        # (weights only, never other agents' raw data).
+        error = autoencoder.reconstruction_error(_federated_model, vector)
+        return (
+            error,
+            _federated_threshold,
+            autoencoder.is_anomalous(error, _federated_threshold),
+            autoencoder.normalize_for_fusion(error, _federated_threshold),
+            "federated",
+        )
+    return 0.0, 0.0, False, 0.0, "none"
+
+
 async def on_behavior_features(event: BehaviorFeatures) -> None:
     role = "leader" if event.role_flag == 1 else "worker"
     now = datetime.now(timezone.utc)
+    now_ts = event.ts.timestamp()
     vector = autoencoder.vector_from_feature_dict(event.model_dump())
 
     async with _agent_locks.get(event.agent_id):
         async with db.session() as session:
             state = await _get_or_create(session, event.agent_id, role)
+            role_changed = state.role != role and len(state.training_buffer) > 0
             state.role = role
+            if role_changed:
+                # Leader <-> worker is an administrative change, not a
+                # behavioural one: carry the baseline over to the new role
+                # and refit now, instead of letting the flipped role_flag
+                # read as an anomaly (that drove a promote -> isolate ->
+                # promote-the-next-agent cascade).
+                state.training_buffer = autoencoder.remap_role_flag(state.training_buffer, event.role_flag)
+                _anomaly_persistence.pop(event.agent_id, None)
+                if len(state.training_buffer) >= autoencoder.MIN_TRAINING_SAMPLES:
+                    _retrain(state)
+                log.info("role change -- baseline remapped", extra={"trace": {"agent_id": event.agent_id, "role": role}})
+
+            # Score BEFORE learning from this reading, so a confirmed
+            # anomaly can be kept out of the "normal" baseline.
+            error, threshold, raw_anomalous, combined_risk, used_model = _score(
+                event.agent_id, vector, state.trained, state.threshold
+            )
+            # Require a SUSTAINED elevated reading, spanning more than one
+            # tick, before actually flagging.
+            persistence_state, anomalous = autoencoder.update_anomaly_persistence(
+                _anomaly_persistence.get(event.agent_id, autoencoder.AnomalyPersistence()),
+                raw_anomalous,
+                now_ts=now_ts,
+            )
+            _anomaly_persistence[event.agent_id] = persistence_state
+            # Only a persisted anomaly may push the fused risk past the
+            # watch band -- this is what security_monitoring turns into
+            # isolation decisions.
+            combined_risk = autoencoder.gate_risk(combined_risk, anomalous)
 
             contaminated = state.contaminated_until is not None and state.contaminated_until > now
-            if not contaminated:
-                # Trained only on this agent's own historical "normal" data
-                # (ML doc §4) -- skip buffering samples collected while the
-                # agent is flagged suspicious by security_monitoring, so a
-                # developing compromise doesn't get learned as "normal".
+            learn = not contaminated and autoencoder.should_buffer(anomalous, persistence_state.first_hit_ts, now_ts)
+            if learn and autoencoder.due_for_buffer(_last_buffered_ts.get(event.agent_id), now_ts):
+                _last_buffered_ts[event.agent_id] = now_ts
                 buffer = list(state.training_buffer)
                 buffer.append(vector)
                 state.training_buffer = buffer[-autoencoder.TRAINING_BUFFER_CAP:]
@@ -111,53 +169,6 @@ async def on_behavior_features(event: BehaviorFeatures) -> None:
             state.updated_at = now
             await session.commit()
 
-            own_trained = state.trained
-            threshold = state.threshold
-
-        if own_trained and event.agent_id in _models:
-            error = autoencoder.reconstruction_error(_models[event.agent_id], vector)
-            ae_anomalous = autoencoder.is_anomalous(error, threshold)
-            combined_risk = autoencoder.normalize_for_fusion(error, threshold)
-            used_model = "own"
-
-            if event.agent_id in _iso_models:
-                # Isolation Forest complement (Model C+): specifically
-                # strong at point anomalies, confirmed offline to be where
-                # the Autoencoder alone was weak (8% vs 100% detection on
-                # an obvious outlier). Combined via max(), the same fusion
-                # operator ML doc §6 uses for combined_security_risk.
-                iso_model = _iso_models[event.agent_id]
-                iso_anomalous = isolation_forest.is_anomalous(iso_model, vector)
-                iso_risk = isolation_forest.normalize_for_fusion(iso_model, vector)
-                raw_anomalous = ae_anomalous or iso_anomalous
-                combined_risk = max(combined_risk, iso_risk)
-            else:
-                raw_anomalous = ae_anomalous
-        elif _federated_model is not None:
-            # Data-sparse agent: no local model yet, but federated_learning
-            # has validated a merged model from other agents' shared
-            # weights (never their raw data) -- use it as a fallback
-            # rather than reporting no signal at all. Isolation Forest
-            # isn't federated (ML doc §8 only federates Model B/C's neural
-            # nets), so no ensemble is available for a fallback agent.
-            error = autoencoder.reconstruction_error(_federated_model, vector)
-            threshold = _federated_threshold
-            raw_anomalous = autoencoder.is_anomalous(error, threshold)
-            combined_risk = autoencoder.normalize_for_fusion(error, threshold)
-            used_model = "federated"
-        else:
-            error, threshold, raw_anomalous, combined_risk, used_model = 0.0, 0.0, False, 0.0, "none"
-
-        trained = used_model != "none"
-
-        # Require a SUSTAINED elevated reading before actually flagging --
-        # a 3-sigma threshold on this much calibration data still has a
-        # real single-reading false-positive rate (confirmed live).
-        persistence_state, anomalous = autoencoder.update_anomaly_persistence(
-            _anomaly_persistence.get(event.agent_id, autoencoder.AnomalyPersistence()), raw_anomalous
-        )
-        _anomaly_persistence[event.agent_id] = persistence_state
-
     await bus.publish(
         AnomalyScore(
             agent_id=event.agent_id,
@@ -166,7 +177,7 @@ async def on_behavior_features(event: BehaviorFeatures) -> None:
             threshold=threshold,
             combined_anomaly_risk=combined_risk,
             is_anomalous=anomalous,
-            trained=trained,
+            trained=used_model != "none",
         )
     )
     if anomalous:
@@ -178,6 +189,7 @@ async def on_behavior_features(event: BehaviorFeatures) -> None:
                     "reconstruction_error": error,
                     "threshold": threshold,
                     "model": used_model,
+                    "learning_paused": not learn,
                 }
             },
         )
