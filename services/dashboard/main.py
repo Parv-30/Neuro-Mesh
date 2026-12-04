@@ -32,6 +32,7 @@ SERVICE_URLS = {
     "collusion_detection": "http://collusion_detection:8000",
     "federated_learning": "http://federated_learning:8000",
     "agent_isolation": "http://agent_isolation:8000",
+    "incident_detective": "http://incident_detective:8000",
 }
 
 settings = get_settings(SERVICE_NAME)
@@ -102,13 +103,14 @@ app = FastAPI(title="NeuroTrust Mesh Dashboard", lifespan=lifespan)
 @app.get("/api/overview")
 async def overview():
     async with httpx.AsyncClient(timeout=8) as client:
-        agents_raw, pairs, reviews, federated, decisions, isolated = await asyncio.gather(
+        agents_raw, pairs, reviews, federated, decisions, isolated, incidents = await asyncio.gather(
             _get(client, f"{SERVICE_URLS['agent_registry']}/agents"),
             _get(client, f"{SERVICE_URLS['collusion_detection']}/pairs"),
             _get(client, f"{SERVICE_URLS['collusion_detection']}/reviews"),
             _get(client, f"{SERVICE_URLS['federated_learning']}/status"),
             _get(client, f"{SERVICE_URLS['decision_engine']}/recent_decisions?limit=30"),
             _get(client, f"{SERVICE_URLS['agent_isolation']}/isolated"),
+            _get(client, f"{SERVICE_URLS['incident_detective']}/incidents?limit=12"),
         )
         agents_raw = agents_raw or []
         recovery_map = {r["agent_id"]: r for r in (isolated or [])}
@@ -122,6 +124,7 @@ async def overview():
             "collusion": {"pairs": pairs or [], "pending_reviews": reviews or []},
             "federated": federated,
             "recent_decisions": decisions or [],
+            "incidents": incidents or [],
         }
     )
 
@@ -142,6 +145,15 @@ async def _forward_post(url: str, json: dict | None = None) -> JSONResponse:
     except ValueError:
         body = {"error": resp.text}
     return JSONResponse(body, status_code=resp.status_code)
+
+
+@app.get("/api/incidents/{incident_id}")
+async def incident_detail(incident_id: str):
+    async with httpx.AsyncClient(timeout=8) as client:
+        data = await _get(client, f"{SERVICE_URLS['incident_detective']}/incidents/{incident_id}")
+    if data is None:
+        return JSONResponse({"detail": "incident not found"}, status_code=404)
+    return JSONResponse(data)
 
 
 @app.post("/api/reviews/{review_id}/{decision}")

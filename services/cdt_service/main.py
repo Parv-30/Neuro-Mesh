@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, HTTPException
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from models import Twin
@@ -75,7 +76,18 @@ async def on_task_outcome(event: AgentTaskOutcome) -> None:
     async with _agent_locks.get(event.agent_id):
         async with db.session() as session:
             twin = await _get_or_create(session, event.agent_id)
-            _push_window(twin, {"type": "task_outcome", "outcome": event.outcome, "ts": event.ts.isoformat()})
+            _push_window(
+                twin,
+                {
+                    "type": "task_outcome",
+                    "outcome": event.outcome,
+                    "task_id": event.task_id,
+                    "error_code": event.error_code,
+                    "ts": event.ts.isoformat(),
+                },
+            )
+            if event.error_code:
+                _bump_summary(twin, f"error_{event.error_code}")
             _bump_summary(twin, f"outcome_{event.outcome}")
             twin.updated_at = datetime.now(timezone.utc)
             await session.commit()
@@ -92,6 +104,8 @@ async def on_metrics_sample(event: AgentMetricsSample) -> None:
                     "response_latency_ms": event.response_latency_ms,
                     "resource_utilization_pct": event.resource_utilization_pct,
                     "comms_count": event.comms_count,
+                    "memory_usage_pct": event.memory_usage_pct,
+                    "dependency_latency_ms": event.dependency_latency_ms,
                     "ts": event.ts.isoformat(),
                 },
             )
@@ -128,19 +142,31 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="Cognitive Digital Twin Service", lifespan=lifespan)
 
 
+def _twin_view(twin: Twin) -> dict:
+    return {
+        "agent_id": twin.agent_id,
+        "state_mirror": twin.state_mirror,
+        "short_term_window": twin.short_term_window,
+        "long_term_summary": twin.long_term_summary,
+        "updated_at": twin.updated_at.isoformat(),
+    }
+
+
+@app.get("/twins")
+async def list_twins():
+    """Every twin -- incident_detective snapshots peers for comparison."""
+    async with db.session() as session:
+        result = await session.execute(select(Twin))
+        return [_twin_view(t) for t in result.scalars()]
+
+
 @app.get("/twins/{agent_id}")
 async def get_twin(agent_id: str):
     async with db.session() as session:
         twin = await session.get(Twin, agent_id)
         if twin is None:
             raise HTTPException(404, f"no twin for agent {agent_id}")
-        return {
-            "agent_id": twin.agent_id,
-            "state_mirror": twin.state_mirror,
-            "short_term_window": twin.short_term_window,
-            "long_term_summary": twin.long_term_summary,
-            "updated_at": twin.updated_at.isoformat(),
-        }
+        return _twin_view(twin)
 
 
 @app.get("/health")

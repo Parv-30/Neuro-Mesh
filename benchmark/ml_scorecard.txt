@@ -1,10 +1,10 @@
 
 [A_bayesian]
   leader_rule_faulty_caught            5/5
-  leader_rule_median_delay_s           55
+  leader_rule_median_delay_s           65
   leader_rule_healthy_trips_per_agent_hour 0.0
-  worker_rule_faulty_caught            5/5
-  worker_rule_median_delay_s           80
+  worker_rule_faulty_caught            4/5
+  worker_rule_median_delay_s           82.5
   worker_rule_healthy_trips_per_agent_hour 0.0
   mean_only_leader_rule_faulty_caught  5/5
   mean_only_leader_rule_median_delay_s 10
@@ -60,4 +60,4 @@
 [E_fedavg_shared_init]
   merged_error / mean_local_error      1.07
 
-5 seeds, 150 ticks each, 744s
+5 seeds, 150 ticks each, 809s

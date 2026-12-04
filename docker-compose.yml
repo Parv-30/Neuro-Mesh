@@ -11,7 +11,7 @@ services:
       retries: 10
 
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16  # Postgres 16 + pgvector (incident_detective's knowledge base)
     environment:
       POSTGRES_USER: neurotrust
       POSTGRES_PASSWORD: neurotrust
@@ -137,6 +137,27 @@ services:
       anomaly_detection:
         condition: service_started
 
+  incident_detective:
+    build:
+      context: .
+      dockerfile: services/incident_detective/Dockerfile
+    restart: on-failure:5
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      POSTGRES_DSN: postgresql+asyncpg://neurotrust:neurotrust@postgres:5432/neurotrust
+      # read from .env (gitignored); with no key the service uses the rules baseline
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      INVESTIGATOR_MODE: ${INVESTIGATOR_MODE:-llm_rag}  # llm_rag | llm | rules
+    ports:
+      - "8013:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
   collusion_detection:
     build:
       context: .
@@ -238,6 +259,8 @@ services:
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
       N_WORKERS: "5"
       FAULTY_AGENT_IDS: "agent-worker-0"
+      FAULT_TYPE: "${FAULT_TYPE:-generic}"  # generic | slow_dependency | memory_leak | bad_config | message_flood | silent_crash
+      FAULT_SEVERITY: "${FAULT_SEVERITY:-1.0}"
       FAULT_INJECTION_DELAY_S: "240"
       COLLUDING_AGENT_IDS: "agent-worker-2,agent-worker-3"
       COLLUSION_DELAY_S: "240"

@@ -1,0 +1,40 @@
+# Retrieval benchmark: each query lists the documents (id prefixes) that
+# would answer it. A hit = any of them in the top 3. Negative queries
+# (relevant: []) should return nothing once the similarity floor is tuned.
+queries:
+  - {q: "dependency latency 900 ms with UPSTREAM_TIMEOUT failures", relevant: [kb-01_slow_dependency, kb-pi_2026_03_slowdep]}
+  - {q: "agent latency high but memory flat, downstream call slow", relevant: [kb-01_slow_dependency]}
+  - {q: "how to tell a slow dependency from a memory leak", relevant: [kb-01_slow_dependency, kb-02_memory_leak]}
+  - {q: "what to do when a dependency is slow", relevant: [kb-01_slow_dependency]}
+  - {q: "memory climbing steadily several percent per minute", relevant: [kb-02_memory_leak, kb-pi_2026_04_leak]}
+  - {q: "OOM_KILLED then PROCESS_RESTART sawtooth", relevant: [kb-02_memory_leak, kb-pi_2026_04_leak, kb-08_error_codes]}
+  - {q: "latency rising together with memory, garbage collection pauses", relevant: [kb-02_memory_leak]}
+  - {q: "CONFIG_INVALID errors right after a config change", relevant: [kb-03_bad_config, kb-pi_2026_05_config, kb-09_changes]}
+  - {q: "is a deployment shortly before the incident the cause", relevant: [kb-09_changes, kb-03_bad_config]}
+  - {q: "config change on another agent at the same time", relevant: [kb-03_bad_config, kb-09_changes]}
+  - {q: "roll back a bad configuration", relevant: [kb-03_bad_config, kb-pi_2026_05_config]}
+  - {q: "agent sending 30 messages per tick, receivers RATE_LIMITED", relevant: [kb-04_message_flood, kb-pi_2026_07_flood]}
+  - {q: "sustained message volume far above peers", relevant: [kb-04_message_flood]}
+  - {q: "retry loop without backoff", relevant: [kb-pi_2026_07_flood, kb-04_message_flood]}
+  - {q: "message bursts in two agents at the same time", relevant: [kb-06_collusion, kb-04_message_flood]}
+  - {q: "agent stopped sending heartbeats after PROCESS_EXIT", relevant: [kb-05_silent_crash, kb-pi_2026_08_crash]}
+  - {q: "no heartbeats, no outcomes, no metrics from a worker", relevant: [kb-05_silent_crash, kb-12_heartbeats]}
+  - {q: "many agents went silent at once", relevant: [kb-05_silent_crash, kb-12_heartbeats]}
+  - {q: "missed heartbeat counting and silent_agent rule", relevant: [kb-12_heartbeats, kb-05_silent_crash]}
+  - {q: "two agents acting in lock-step with identical outcomes", relevant: [kb-06_collusion]}
+  - {q: "who approves a collusion review", relevant: [kb-06_collusion]}
+  - {q: "legitimate correlation between dependent agents", relevant: [kb-06_collusion, kb-04_message_flood]}
+  - {q: "metrics in line with peers, scattered TRANSIENT_ERROR", relevant: [kb-07_false_alarms, kb-pi_2026_06_false_alarm]}
+  - {q: "difference between no_fault and unknown", relevant: [kb-07_false_alarms]}
+  - {q: "anomaly flag after a mesh-wide deployment but agent looks fine", relevant: [kb-pi_2026_06_false_alarm, kb-07_false_alarms, kb-09_changes]}
+  - {q: "what does VALIDATION_ERROR mean", relevant: [kb-08_error_codes]}
+  - {q: "which error code points to a memory problem", relevant: [kb-08_error_codes, kb-02_memory_leak]}
+  - {q: "order of checks when triaging an incident", relevant: [kb-10_triage]}
+  - {q: "high latency, high resource use, mixed error codes, no single signature", relevant: [kb-10_triage]}
+  - {q: "healthy range for dependency latency and memory", relevant: [kb-11_metrics]}
+  - {q: "what trust score does a leader need", relevant: [kb-11_metrics]}
+  - {q: "recipe for chocolate cake", relevant: []}
+  - {q: "who won the football world cup", relevant: []}
+  - {q: "translate good morning into French", relevant: []}
+  - {q: "best hiking trails in the Alps", relevant: []}
+  - {q: "stock price forecast for next quarter", relevant: []}

@@ -20,12 +20,27 @@ WORKER_THRESHOLD = 0.45
 # both roles, faulty agent caught in a median 55s (leader) / 80s (worker).
 BREACH_CONFIDENCE = {"leader": 0.98, "worker": 0.70}
 
-# ...and only once there is some evidence. A critical failure counts 3x,
-# so one success + one failure (Beta(2, 4)) already gives P(trust < 0.45)
-# = 0.74 -- enough to redistribute a healthy worker seconds after startup,
-# as seen live. alpha + beta >= 8 is ~6 observations beyond the prior; a
-# steady agent sits near 33, so this only affects the first ~30s.
-MIN_EVIDENCE = 8.0
+# ...only once there is real evidence, and only when the breach persists.
+# A critical failure counts 3x, so a healthy agent with 3 unlucky failures
+# among its first 6 tasks reads as Beta(4, 7): a "98% confident" breach --
+# seen live demoting a healthy leader 45s after startup. Monte Carlo over
+# 3,000 simulated agents (92% success), per 10 minutes:
+#   evidence >= 8, 1 reading:  healthy leader demoted 6.1%, worker 6.6%
+#   evidence >= 20, 3 readings: healthy leader demoted 0.5%, worker 0.3%
+# while an agent that goes faulty is still caught 99% of the time, ~15s
+# later (median 65s leader / 95s worker). A steady agent sits near 33.
+MIN_EVIDENCE = 20.0
+BREACH_PERSISTENCE = 3  # consecutive confident trust readings (~15s)
+
+
+def persisted(streaks: dict, key: str, action: str, needed: int = BREACH_PERSISTENCE) -> bool:
+    """Consecutive readings per key (an agent) that called for the same
+    action; True once `needed` in a row. A clear reading ("none") or a
+    different action restarts the count."""
+    prev_action, count = streaks.get(key, ("none", 0))
+    count = count + 1 if action != "none" and action == prev_action else (1 if action != "none" else 0)
+    streaks[key] = (action, count)
+    return action != "none" and count >= needed
 
 
 def prob_below(alpha: float, beta: float, threshold: float) -> float:

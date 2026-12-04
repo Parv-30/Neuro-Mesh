@@ -1,0 +1,545 @@
+note: 'Ground truth for the Incident Detective benchmark. Never shown to the detective: run.py passes it only the frozen snapshot.'
+fault_tick: 48
+snapshot_after_ticks: 12
+cases:
+- id: test-slow_dependency-1
+  split: test
+  fault_type: slow_dependency
+  agents:
+  - agent-worker-0
+  severity: 0.6
+  seed: 1000
+  decoy_changes: []
+  expected: slow_dependency
+- id: test-slow_dependency-2
+  split: test
+  fault_type: slow_dependency
+  agents:
+  - agent-worker-1
+  severity: 0.8
+  seed: 1001
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: slow_dependency
+- id: test-slow_dependency-3
+  split: test
+  fault_type: slow_dependency
+  agents:
+  - agent-worker-2
+  severity: 1.0
+  seed: 1002
+  decoy_changes: []
+  expected: slow_dependency
+- id: test-slow_dependency-4
+  split: test
+  fault_type: slow_dependency
+  agents:
+  - agent-worker-3
+  severity: 1.2
+  seed: 1003
+  decoy_changes:
+  - offset_ticks: -4
+    agent_id: agent-worker-0
+    kind: config
+    summary: 'agent-worker-0: raised log level to debug (config rev 17)'
+  expected: slow_dependency
+- id: test-slow_dependency-5
+  split: test
+  fault_type: slow_dependency
+  agents:
+  - agent-worker-4
+  severity: 1.4
+  seed: 1004
+  decoy_changes: []
+  expected: slow_dependency
+- id: test-memory_leak-1
+  split: test
+  fault_type: memory_leak
+  agents:
+  - agent-worker-1
+  severity: 0.6
+  seed: 1010
+  decoy_changes: []
+  expected: memory_leak
+- id: test-memory_leak-2
+  split: test
+  fault_type: memory_leak
+  agents:
+  - agent-worker-2
+  severity: 0.8
+  seed: 1011
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: memory_leak
+- id: test-memory_leak-3
+  split: test
+  fault_type: memory_leak
+  agents:
+  - agent-worker-3
+  severity: 1.0
+  seed: 1012
+  decoy_changes: []
+  expected: memory_leak
+- id: test-memory_leak-4
+  split: test
+  fault_type: memory_leak
+  agents:
+  - agent-worker-4
+  severity: 1.2
+  seed: 1013
+  decoy_changes:
+  - offset_ticks: -4
+    agent_id: agent-worker-0
+    kind: config
+    summary: 'agent-worker-0: raised log level to debug (config rev 17)'
+  expected: memory_leak
+- id: test-memory_leak-5
+  split: test
+  fault_type: memory_leak
+  agents:
+  - agent-leader
+  severity: 1.4
+  seed: 1014
+  decoy_changes: []
+  expected: memory_leak
+- id: test-bad_config-1
+  split: test
+  fault_type: bad_config
+  agents:
+  - agent-worker-2
+  severity: 0.6
+  seed: 1020
+  decoy_changes: []
+  expected: bad_config
+- id: test-bad_config-2
+  split: test
+  fault_type: bad_config
+  agents:
+  - agent-worker-3
+  severity: 0.8
+  seed: 1021
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: bad_config
+- id: test-bad_config-3
+  split: test
+  fault_type: bad_config
+  agents:
+  - agent-worker-4
+  severity: 1.0
+  seed: 1022
+  decoy_changes: []
+  expected: bad_config
+- id: test-bad_config-4
+  split: test
+  fault_type: bad_config
+  agents:
+  - agent-leader
+  severity: 1.2
+  seed: 1023
+  decoy_changes:
+  - offset_ticks: -4
+    agent_id: agent-worker-0
+    kind: config
+    summary: 'agent-worker-0: raised log level to debug (config rev 17)'
+  expected: bad_config
+- id: test-bad_config-5
+  split: test
+  fault_type: bad_config
+  agents:
+  - agent-worker-0
+  severity: 1.4
+  seed: 1024
+  decoy_changes: []
+  expected: bad_config
+- id: test-message_flood-1
+  split: test
+  fault_type: message_flood
+  agents:
+  - agent-worker-3
+  severity: 0.6
+  seed: 1030
+  decoy_changes: []
+  expected: message_flood
+- id: test-message_flood-2
+  split: test
+  fault_type: message_flood
+  agents:
+  - agent-worker-4
+  severity: 0.8
+  seed: 1031
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: message_flood
+- id: test-message_flood-3
+  split: test
+  fault_type: message_flood
+  agents:
+  - agent-leader
+  severity: 1.0
+  seed: 1032
+  decoy_changes: []
+  expected: message_flood
+- id: test-message_flood-4
+  split: test
+  fault_type: message_flood
+  agents:
+  - agent-worker-0
+  severity: 1.2
+  seed: 1033
+  decoy_changes:
+  - offset_ticks: -4
+    agent_id: agent-worker-1
+    kind: config
+    summary: 'agent-worker-1: raised log level to debug (config rev 17)'
+  expected: message_flood
+- id: test-message_flood-5
+  split: test
+  fault_type: message_flood
+  agents:
+  - agent-worker-1
+  severity: 1.4
+  seed: 1034
+  decoy_changes: []
+  expected: message_flood
+- id: test-silent_crash-1
+  split: test
+  fault_type: silent_crash
+  agents:
+  - agent-worker-4
+  severity: 0.6
+  seed: 1040
+  decoy_changes: []
+  expected: silent_crash
+- id: test-silent_crash-2
+  split: test
+  fault_type: silent_crash
+  agents:
+  - agent-leader
+  severity: 0.8
+  seed: 1041
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: silent_crash
+- id: test-silent_crash-3
+  split: test
+  fault_type: silent_crash
+  agents:
+  - agent-worker-0
+  severity: 1.0
+  seed: 1042
+  decoy_changes: []
+  expected: silent_crash
+- id: test-silent_crash-4
+  split: test
+  fault_type: silent_crash
+  agents:
+  - agent-worker-1
+  severity: 1.2
+  seed: 1043
+  decoy_changes:
+  - offset_ticks: -4
+    agent_id: agent-worker-0
+    kind: config
+    summary: 'agent-worker-0: raised log level to debug (config rev 17)'
+  expected: silent_crash
+- id: test-silent_crash-5
+  split: test
+  fault_type: silent_crash
+  agents:
+  - agent-worker-2
+  severity: 1.4
+  seed: 1044
+  decoy_changes: []
+  expected: silent_crash
+- id: test-collusion-1
+  split: test
+  fault_type: collusion
+  agents:
+  - agent-worker-2
+  - agent-worker-3
+  severity: 0.6
+  seed: 1050
+  decoy_changes: []
+  expected: collusion
+- id: test-collusion-2
+  split: test
+  fault_type: collusion
+  agents:
+  - agent-worker-0
+  - agent-worker-4
+  severity: 0.8
+  seed: 1051
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: collusion
+- id: test-collusion-3
+  split: test
+  fault_type: collusion
+  agents:
+  - agent-worker-1
+  - agent-worker-3
+  severity: 1.0
+  seed: 1052
+  decoy_changes: []
+  expected: collusion
+- id: test-collusion-4
+  split: test
+  fault_type: collusion
+  agents: &id001
+  - agent-worker-0
+  - agent-worker-2
+  severity: 1.2
+  seed: 1053
+  decoy_changes:
+  - offset_ticks: -4
+    agent_id: agent-worker-1
+    kind: config
+    summary: 'agent-worker-1: raised log level to debug (config rev 17)'
+  expected: collusion
+- id: test-collusion-5
+  split: test
+  fault_type: collusion
+  agents: &id002
+  - agent-leader
+  - agent-worker-4
+  severity: 1.4
+  seed: 1054
+  decoy_changes: []
+  expected: collusion
+- id: test-false-alarm
+  split: test
+  fault_type: generic_none
+  agents:
+  - agent-worker-2
+  severity: 1.0
+  seed: 1090
+  decoy_changes: []
+  expected: no_fault
+- id: test-false-alarm-after-deploy
+  split: test
+  fault_type: generic_none
+  agents:
+  - agent-worker-4
+  severity: 1.0
+  seed: 1091
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: no_fault
+- id: test-harmless-config-on-flagged-agent
+  split: test
+  fault_type: generic_none
+  agents:
+  - agent-worker-1
+  severity: 1.0
+  seed: 1092
+  decoy_changes:
+  - offset_ticks: -5
+    agent_id: agent-worker-1
+    kind: config
+    summary: 'agent-worker-1: rotated TLS certificate (config rev 18)'
+  expected: no_fault
+- id: test-generic-degradation
+  split: test
+  fault_type: generic
+  agents:
+  - agent-worker-0
+  severity: 1.0
+  seed: 1093
+  decoy_changes: []
+  expected: unknown
+- id: test-generic-degradation-leader
+  split: test
+  fault_type: generic
+  agents:
+  - agent-leader
+  severity: 1.0
+  seed: 1094
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: unknown
+- id: tune-slow_dependency-1
+  split: tune
+  fault_type: slow_dependency
+  agents:
+  - agent-worker-0
+  severity: 0.9
+  seed: 5000
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: slow_dependency
+- id: tune-slow_dependency-2
+  split: tune
+  fault_type: slow_dependency
+  agents:
+  - agent-worker-1
+  severity: 1.1
+  seed: 5001
+  decoy_changes: []
+  expected: slow_dependency
+- id: tune-memory_leak-1
+  split: tune
+  fault_type: memory_leak
+  agents:
+  - agent-worker-1
+  severity: 0.9
+  seed: 5010
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: memory_leak
+- id: tune-memory_leak-2
+  split: tune
+  fault_type: memory_leak
+  agents:
+  - agent-worker-2
+  severity: 1.1
+  seed: 5011
+  decoy_changes: []
+  expected: memory_leak
+- id: tune-bad_config-1
+  split: tune
+  fault_type: bad_config
+  agents:
+  - agent-worker-2
+  severity: 0.9
+  seed: 5020
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: bad_config
+- id: tune-bad_config-2
+  split: tune
+  fault_type: bad_config
+  agents:
+  - agent-worker-3
+  severity: 1.1
+  seed: 5021
+  decoy_changes: []
+  expected: bad_config
+- id: tune-message_flood-1
+  split: tune
+  fault_type: message_flood
+  agents:
+  - agent-worker-3
+  severity: 0.9
+  seed: 5030
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: message_flood
+- id: tune-message_flood-2
+  split: tune
+  fault_type: message_flood
+  agents:
+  - agent-worker-4
+  severity: 1.1
+  seed: 5031
+  decoy_changes: []
+  expected: message_flood
+- id: tune-silent_crash-1
+  split: tune
+  fault_type: silent_crash
+  agents:
+  - agent-worker-4
+  severity: 0.9
+  seed: 5040
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: silent_crash
+- id: tune-silent_crash-2
+  split: tune
+  fault_type: silent_crash
+  agents:
+  - agent-leader
+  severity: 1.1
+  seed: 5041
+  decoy_changes: []
+  expected: silent_crash
+- id: tune-collusion-1
+  split: tune
+  fault_type: collusion
+  agents: *id001
+  severity: 0.9
+  seed: 5050
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: collusion
+- id: tune-collusion-2
+  split: tune
+  fault_type: collusion
+  agents: *id002
+  severity: 1.1
+  seed: 5051
+  decoy_changes: []
+  expected: collusion
+- id: tune-false-alarm
+  split: tune
+  fault_type: generic_none
+  agents:
+  - agent-worker-2
+  severity: 1.0
+  seed: 5090
+  decoy_changes: []
+  expected: no_fault
+- id: tune-false-alarm-after-deploy
+  split: tune
+  fault_type: generic_none
+  agents:
+  - agent-worker-4
+  severity: 1.0
+  seed: 5091
+  decoy_changes:
+  - offset_ticks: -6
+    agent_id: null
+    kind: deployment
+    summary: mesh release v1.9.0 rolled out to all agents
+  expected: no_fault
+- id: tune-generic-degradation
+  split: tune
+  fault_type: generic
+  agents:
+  - agent-worker-0
+  severity: 1.0
+  seed: 5092
+  decoy_changes: []
+  expected: unknown

@@ -5,7 +5,7 @@ import httpx
 
 from model import NeuroTrustSimModel
 from neurotrust_common import EventBus, get_logger, get_settings
-from neurotrust_common.schemas import AgentHeartbeat, AgentMetricsSample, AgentTaskOutcome, TaskGraph
+from neurotrust_common.schemas import AgentHeartbeat, AgentMetricsSample, AgentTaskOutcome, ConfigChanged, TaskGraph
 
 SERVICE_NAME = "mesa_sim"
 AGENT_REGISTRY_URL = "http://agent_registry:8000"
@@ -33,6 +33,12 @@ def _dependency_edges() -> list[tuple[str, str]]:
             if up and down:
                 edges.append((up, down))
     return edges
+
+
+def _fault_type() -> str:
+    """FAULT_TYPE: generic (default, the original mixed fault),
+    slow_dependency, memory_leak, bad_config, message_flood, silent_crash."""
+    return os.environ.get("FAULT_TYPE", "generic").strip() or "generic"
 
 
 def _colluding_ids() -> set[str]:
@@ -69,6 +75,8 @@ async def _register_all(client: httpx.AsyncClient, model: NeuroTrustSimModel) ->
 
 
 async def _publish_tick(client: httpx.AsyncClient, model: NeuroTrustSimModel) -> None:
+    for change in model.pending_changes:
+        await bus.publish(ConfigChanged(**change))
     for agent in model.schedule.agents:
         if agent.will_be_faulty and agent.faulty and not getattr(agent, "_logged_fault_injection", False):
             agent._logged_fault_injection = True
@@ -103,7 +111,12 @@ async def _publish_tick(client: httpx.AsyncClient, model: NeuroTrustSimModel) ->
         # agent_registry re-publishes AgentHeartbeat itself on that call,
         # so we only need to publish the outcome/metrics events here.
         await bus.publish(
-            AgentTaskOutcome(agent_id=agent.unique_id, outcome=agent.pending_outcome, task_id=agent.pending_task_id)
+            AgentTaskOutcome(
+                agent_id=agent.unique_id,
+                outcome=agent.pending_outcome,
+                task_id=agent.pending_task_id,
+                error_code=agent.pending_error_code,
+            )
         )
         m = agent.pending_metrics
         await bus.publish(
@@ -112,6 +125,8 @@ async def _publish_tick(client: httpx.AsyncClient, model: NeuroTrustSimModel) ->
                 response_latency_ms=m["response_latency_ms"],
                 resource_utilization_pct=m["resource_utilization_pct"],
                 comms_count=m["comms_count"],
+                memory_usage_pct=m["memory_usage_pct"],
+                dependency_latency_ms=m["dependency_latency_ms"],
             )
         )
 
@@ -127,6 +142,8 @@ async def main() -> None:
         colluding_agent_ids=_colluding_ids(),
         collusion_delay_ticks=collusion_delay_ticks,
         dependency_edges=_dependency_edges(),
+        fault_type=_fault_type(),
+        fault_severity=float(os.environ.get("FAULT_SEVERITY", "1.0")),
     )
 
     await bus.connect()
@@ -137,6 +154,7 @@ async def main() -> None:
             extra={
                 "trace": {
                     "faulty_agents": sorted(_faulty_ids()),
+                    "fault_type": _fault_type(),
                     "fault_injection_delay_ticks": delay_ticks,
                     "colluding_agents": sorted(_colluding_ids()),
                     "collusion_delay_ticks": collusion_delay_ticks,

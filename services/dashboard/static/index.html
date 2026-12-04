@@ -240,6 +240,21 @@
 
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-thumb { background: var(--card-border); border-radius: 4px; }
+  .sub-note { color: var(--text-faint); font-size: 12px; margin: -6px 0 10px; }
+  .incident { background: var(--card); border: 1px solid var(--card-border); border-radius: var(--radius);
+              padding: 12px 14px; margin-bottom: 8px; }
+  .incident .head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .incident .agents { font-family: var(--mono); font-size: 12px; color: var(--text-dim); }
+  .cause { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #1d2433; color: var(--accent); }
+  .cause.unknown, .cause.pending { color: var(--text-dim); }
+  .cause.no_fault { color: var(--green); }
+  .incident .summary { margin-top: 6px; font-size: 13px; line-height: 1.45; }
+  .incident .meta { color: var(--text-faint); font-size: 11px; margin-top: 4px; font-family: var(--mono); }
+  .incident details { margin-top: 8px; }
+  .incident summary { cursor: pointer; color: var(--text-dim); font-size: 12px; }
+  .incident ul { margin: 6px 0 0 16px; padding: 0; font-size: 12px; color: var(--text-dim); }
+  .incident li { margin: 2px 0; }
+  .incident code { font-family: var(--mono); color: var(--blue); }
 </style>
 </head>
 <body>
@@ -257,6 +272,10 @@
 
   <h2 class="section">Agents</h2>
   <div class="grid" id="agent-grid"></div>
+
+  <h2 class="section">Incident Reports</h2>
+  <div class="sub-note">Root-cause reports from incident_detective. Read-only: the detective explains, it never acts.</div>
+  <div id="incident-panel"></div>
 
   <h2 class="section">Collusion Signals</h2>
   <div id="collusion-panel"></div>
@@ -507,6 +526,56 @@ function releaseHold(agentId, btn) {
   postAction(`/api/isolated/${encodeURIComponent(agentId)}/release`, null, btn);
 }
 
+function renderIncidents(list) {
+  const el = document.getElementById("incident-panel");
+  if (!list || list.length === 0) {
+    el.innerHTML = `<div class="empty-state">No incidents yet.</div>`;
+    return;
+  }
+  const open = new Set([...el.querySelectorAll("details[open]")].map(d => d.dataset.id));
+  el.innerHTML = list.map(i => {
+    const cause = i.root_cause || "pending";
+    const conf = i.confidence != null ? ` · confidence ${fmtNum(i.confidence, 2)}` : "";
+    const st = i.stats ? ` · ${esc(i.stats.mode)} · ${fmtNum(i.stats.seconds, 1)}s` : "";
+    return `
+      <div class="incident">
+        <div class="head">
+          <span class="cause ${esc(cause)}">${esc(cause.replace(/_/g, " "))}</span>
+          <span class="agents">${i.agent_ids.map(esc).join(", ")}</span>
+          <span class="meta">${esc(i.status)} · opened ${timeAgo(i.opened_at)} · ${i.signal_count} signals${conf}${st}</span>
+        </div>
+        ${i.summary ? `<div class="summary">${esc(i.summary)}</div>` : ""}
+        ${i.status === "reported" || i.status === "failed" ? `
+        <details data-id="${esc(i.id)}" ${open.has(i.id) ? "open" : ""} ontoggle="loadIncident(this)">
+          <summary>evidence &amp; reasoning</summary><div class="detail">loading…</div>
+        </details>` : ""}
+      </div>`;
+  }).join("");
+  el.querySelectorAll("details[open]").forEach(loadIncident);
+}
+
+async function loadIncident(d) {
+  if (!d.open) return;
+  const box = d.querySelector(".detail");
+  try {
+    const res = await fetch(`/api/incidents/${encodeURIComponent(d.dataset.id)}`);
+    const inc = await res.json();
+    const r = inc.report || {};
+    const ev = inc.evidence || {};
+    const cited = (r.evidence_ids || []).map(id => `<li><code>${esc(id)}</code> ${esc((ev[id] || {}).text || "")}</li>`).join("");
+    const kb = (r.knowledge_refs || []).map(id => `<li><code>${esc(id)}</code> ${esc((ev[id] || {}).title || "")}</li>`).join("");
+    const problems = (r.problems || []).map(p => `<li>${esc(p)}</li>`).join("");
+    box.innerHTML = `
+      ${cited ? `<div class="meta">cited evidence</div><ul>${cited}</ul>` : ""}
+      ${r.rejected_hypotheses && r.rejected_hypotheses.length ? `<div class="meta">ruled out: ${r.rejected_hypotheses.map(esc).join(", ")}</div>` : ""}
+      ${kb ? `<div class="meta">knowledge used</div><ul>${kb}</ul>` : ""}
+      ${r.proposed_cause && r.proposed_cause !== r.root_cause ? `<div class="meta">investigator proposed ${esc(r.proposed_cause)}; downgraded by validation</div>` : ""}
+      ${problems ? `<ul>${problems}</ul>` : ""}`;
+  } catch (e) {
+    box.textContent = "could not load incident";
+  }
+}
+
 async function refresh() {
   try {
     const res = await fetch("/api/overview");
@@ -521,6 +590,7 @@ async function refresh() {
     renderCollusion(data.collusion);
     renderFederated(data.federated);
     renderDecisions(data.recent_decisions);
+    renderIncidents(data.incidents);
 
     document.getElementById("status-line").textContent = "updated " + new Date().toLocaleTimeString();
   } catch (e) {

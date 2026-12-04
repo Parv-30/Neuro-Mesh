@@ -88,19 +88,21 @@ One RabbitMQ topic exchange (`neurotrust.events`), one durable queue per
 | Routing key | Published by | Consumed by |
 |---|---|---|
 | `agent.heartbeat` | `agent_registry` | `cdt_service`, `behavior_analysis`, `trust_prediction`, `security_monitoring` |
-| `agent.missed_heartbeat` | `agent_registry` | `trust_prediction`, `security_monitoring` |
+| `agent.missed_heartbeat` | `agent_registry` | `trust_prediction`, `security_monitoring`, `incident_detective` |
 | `agent.task_outcome` | `mesa_sim` | `cdt_service`, `behavior_analysis`, `trust_prediction`, `security_monitoring`, `collusion_detection` |
 | `agent.metrics_sample` | `mesa_sim` | `cdt_service`, `behavior_analysis`, `security_monitoring`, `collusion_detection` |
 | `behavior.features` | `behavior_analysis` | `anomaly_detection`, `trust_forecast`, `collusion_detection`, `federated_learning` |
 | `trust.score` | `trust_prediction` | `decision_engine`, `behavior_analysis`, `cdt_service` |
-| `anomaly.score` | `anomaly_detection` | `security_monitoring`, `collusion_detection` |
+| `anomaly.score` | `anomaly_detection` | `security_monitoring`, `collusion_detection`, `incident_detective` |
 | `trust.forecast` | `trust_forecast` | `decision_engine` |
-| `security.risk_update` | `security_monitoring` | `decision_engine`, `trust_prediction`, `anomaly_detection`, `agent_isolation` |
-| `collusion.flag` | `collusion_detection` | `decision_engine` |
-| `decision.action` | `decision_engine`, `agent_isolation` (reused) | `leader_reassignment`, `task_redistribution`, `agent_isolation` |
+| `security.risk_update` | `security_monitoring` | `decision_engine`, `trust_prediction`, `anomaly_detection`, `agent_isolation`, `incident_detective` |
+| `collusion.flag` | `collusion_detection` | `decision_engine`, `incident_detective` |
+| `decision.action` | `decision_engine`, `agent_isolation` (reused) | `leader_reassignment`, `task_redistribution`, `agent_isolation`, `incident_detective` |
 | `risk.final_signal` | `decision_engine` | (dashboard / any consumer of the fused view) |
 | `collusion.review_decided` | `collusion_detection` (operator action) | `decision_engine` |
 | `task.graph` | `mesa_sim` | `collusion_detection` |
+| `change.applied` | `mesa_sim` (config changes, deployments) | `incident_detective` |
+| `incident.reported` | `incident_detective` | (informational; nothing acts on it) |
 | `agent.role_change_requested`, `agent.task_change_requested`, `agent.isolation_requested`, `agent.reinstate_requested` | `leader_reassignment`, `task_redistribution`, `agent_isolation` | `agent_registry` |
 
 `federated_learning` also talks to `anomaly_detection` and `trust_forecast`
@@ -147,11 +149,19 @@ Leaders are held to a stricter threshold (0.65) than workers (0.45) — a
 bad leader affects the whole team. The decision engine acts on the whole
 posterior, not just its mean: a threshold counts as breached only when
 P(trust < threshold | Beta(α, β)) ≥ 0.98 for a leader (demotion is
-disruptive) or ≥ 0.70 for a worker, and only once α+β ≥ 8. Comparing the
-mean alone demoted healthy leaders ~9 times an hour in the simulator —
-every agent *starts* at 0.5, below the leader bar, and one weighted
-failure dips a healthy agent under it — while a faulty agent's posterior
-sits far below either bar, so it is still caught (scorecard section A).
+disruptive) or ≥ 0.70 for a worker — only once α+β ≥ 20, and only after
+3 consecutive confident readings (~15s). Comparing the mean alone demoted
+healthy leaders ~9 times an hour in the simulator: every agent *starts* at
+0.5, below the leader bar, and one weighted failure dips a healthy agent
+under it. Even the confident rule, with a low evidence floor, demoted a
+healthy leader 45s after a live startup (3 unlucky failures in its first 6
+tasks, each weighted 3×). A Monte Carlo over 3,000 simulated agents puts
+healthy demotions at 0.5% per 10 minutes for a leader (from 6%) and 0.3%
+for a worker, while 99% of agents that go faulty are still caught (median
+~65s leader / ~95s worker). The 5-seed scorecard agrees: 0 healthy trips
+per agent-hour (mean-only: 9.3 leader, 1.9 worker), faulty agents caught
+5/5 leader (median 65s) and 4/5 worker (82.5s) within the 150-tick run.
+See `decision_engine/rules.py`.
 
 **`trust_forecast`** (Model B — GRU) — two-layer GRU (64→32 units) over a
 20-timestep window of the same 7-dim feature vector, with two output heads
@@ -269,6 +279,52 @@ compounded into "every agent eventually isolated forever" over a long
 enough run. Isolation state (since when, recovery clock, operator hold) is
 stored in Postgres. Operator-held isolations are never auto-reinstated;
 `POST /isolated/{agent_id}/release` ends them.
+
+### Incident investigation
+
+**`incident_detective`** — answers "why was this agent flagged?" with an
+evidence-backed root-cause report, or says "unknown". It is strictly
+read-only: it publishes `incident.reported` and nothing that changes the
+mesh; `decision_engine` alone acts.
+
+- **Incidents.** Anomaly flags, security risk above the watch band,
+  collusion flags, decisions and missed heartbeats open an incident (one
+  open incident per agent; one per collusion group). It collects signals
+  for 30s, then freezes a snapshot — digital twins of the flagged agents
+  and every peer, trust, security state, and config changes/deployments
+  from the last 15 minutes — and is investigated from a one-at-a-time
+  queue. Handlers only record; restarts requeue unfinished work; an agent
+  gets no new incident for 120s after a report.
+- **Tools** (all read-only, all over the snapshot): signals, metrics,
+  trust, security, changes, peer comparison, pair comparison
+  (`compare_agents`: same-tick message-count correlation and outcome
+  agreement for two agents, next to a baseline of each paired with the
+  others; colluding pairs score 0.93-0.99, every other pair including the
+  legitimate dependency pair at most 0.54), and knowledge search. Every
+  item carries an `evidence_id` and is stored with the incident. The
+  snapshot also covers trust and security (the SPEC reads those live) so
+  evidence is fixed and every cited id can be checked afterwards.
+- **Loop** (LangGraph): gather (signals, the first agent's metrics, the
+  pair comparison when a group was flagged, and in RAG mode a runbook
+  search) → hypothesise (at least two competing
+  causes) → test (read-only calls to separate them; one extra round
+  allowed) → report. At most 6 tool calls and 90 seconds. JSON-mode chat
+  rather than native tool calling, for robustness on small free models.
+- **Validation.** Every evidence id and knowledge ref must be one a tool
+  actually returned (one invented id sinks the cause; a knowledge id
+  that search did return but was filed as evidence is moved to the
+  references and never counts as evidence); any cause other
+  than `unknown` needs two evidence items; below the tuned confidence
+  floor the cause becomes `unknown`.
+- **RAG.** 12 runbooks (one chunk per section) and past incident
+  reports, embedded locally (all-MiniLM-L6-v2, 384-d) into a pgvector
+  table; finished reports are added as new past incidents. Search
+  returns nothing below a tuned similarity floor. Benchmark cases are
+  never indexed.
+- **Faults to explain.** `mesa_sim` can inject five distinct faults
+  besides the original mixed one, each with its own signature
+  (dependency latency, memory trend, config change + error code, message
+  volume, silence), plus decoy config changes and deployments.
 
 ## Data flow: a worked example
 
@@ -426,9 +482,11 @@ healthy workers had their tasks redistributed. The trust rules compared
 the posterior *mean* to the threshold — every agent starts at 0.5 (below
 the leader bar), and the reported "confidence" (1 − variance) is always
 ≥ 0.92, so it never separated 3 observations from 300. The rules now
-require a confident breach of the posterior (and a minimum of evidence),
-for both the reactive and the predictive path; the GRU moved to a Laplace
-loss in the same pass.
+require a confident breach of the posterior, for both the reactive and
+the predictive path; the GRU moved to a Laplace loss in the same pass.
+Phase 2's live run then caught a healthy leader demoted on early bad
+luck, which led to the higher evidence floor and the 3-reading
+persistence above.
 
 ## Known limitations
 
@@ -449,6 +507,9 @@ more detail:
 - **The anomaly detector misses some sustained faults early on.** Bayesian
   trust and the rule engine catch those; auto-reinstatement absorbs any
   residual false positives.
+- **The Incident Detective is benchmarked offline** on simulator
+  snapshots, with every case already flagged; it scores explanations, not
+  detection. LLM answers vary slightly between runs.
 - **Schema changes need a fresh database.** Tables are created with
   `create_all`, which adds new tables but not new columns; there are no
   migrations.

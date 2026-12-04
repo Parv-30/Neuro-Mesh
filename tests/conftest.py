@@ -13,6 +13,7 @@ for service_dir in [
     ROOT / "services" / "leader_reassignment",
     ROOT / "services" / "api_gateway",
     ROOT / "services" / "collusion_detection",
+    ROOT / "services" / "incident_detective",
     ROOT / "libs" / "neurotrust_common",
 ]:
     sys.path.insert(0, str(service_dir))

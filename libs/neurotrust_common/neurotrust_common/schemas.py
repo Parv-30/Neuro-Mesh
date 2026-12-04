@@ -52,6 +52,9 @@ class AgentTaskOutcome(BaseModel):
     # correlate a later contradicting outcome to an earlier "success" on
     # the same task (ML doc §6).
     task_id: str | None = None
+    # Optional -- why a task failed (e.g. UPSTREAM_TIMEOUT, OOM_KILLED,
+    # CONFIG_INVALID). Evidence for incident_detective's root-cause report.
+    error_code: str | None = None
     ts: datetime = Field(default_factory=_utcnow)
 
 
@@ -62,6 +65,10 @@ class AgentMetricsSample(BaseModel):
     response_latency_ms: float
     resource_utilization_pct: float
     comms_count: int
+    # Optional -- needed to tell faults apart (a memory leak vs a slow
+    # dependency both raise latency). Older producers simply omit them.
+    memory_usage_pct: float | None = None
+    dependency_latency_ms: float | None = None
     ts: datetime = Field(default_factory=_utcnow)
 
 
@@ -246,4 +253,30 @@ class AgentReinstateRequested(BaseModel):
     routing_key: ClassVar[str] = "agent.reinstate_requested"
 
     agent_id: str
+    ts: datetime = Field(default_factory=_utcnow)
+
+
+class ConfigChanged(BaseModel):
+    """A config change or deployment was applied. A change shortly before an
+    incident is a suspect, not proof -- incident_detective weighs it."""
+
+    routing_key: ClassVar[str] = "change.applied"
+
+    change_id: str
+    agent_id: str | None  # None = the whole mesh
+    kind: Literal["config", "deployment"]
+    summary: str
+    ts: datetime = Field(default_factory=_utcnow)
+
+
+class IncidentReported(BaseModel):
+    """incident_detective finished an investigation. Informational only: the
+    detective never isolates or reassigns anything -- decision_engine does."""
+
+    routing_key: ClassVar[str] = "incident.reported"
+
+    incident_id: str
+    agent_ids: list[str]
+    root_cause: str
+    confidence: float
     ts: datetime = Field(default_factory=_utcnow)

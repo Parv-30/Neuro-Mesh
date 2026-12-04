@@ -160,8 +160,8 @@ def simulate(seed: int) -> dict[str, AgentTrace]:
 
 # --------------------------------------------------------- A: Bayesian ---
 def eval_bayesian(runs: list[dict[str, AgentTrace]]) -> dict:
-    """Scores decision_engine's actual trust rule (confident breach of the
-    Beta posterior) for BOTH roles on every agent: a healthy agent should
+    """Scores decision_engine's actual trust rule (confident, persistent
+    breach of the Beta posterior, with an evidence floor) for BOTH roles on every agent: a healthy agent should
     never trip it, the faulty one should. Counted from tick 0, so startup
     (prior 0.5, below the leader bar) is included. The mean-only rule it
     replaced is reported alongside."""
@@ -171,10 +171,15 @@ def eval_bayesian(runs: list[dict[str, AgentTrace]]) -> dict:
             onsets, ticks, delays = 0, 0, []
             for traces in runs:
                 for agent_id, tr in traces.items():
-                    br = [
-                        rules.evaluate(role, t, a if confident else None, b if confident else None).action != "none"
+                    raw = [
+                        rules.evaluate(role, t, a if confident else None, b if confident else None).action
                         for (a, b), t in zip(tr.alpha_beta, tr.trust)
                     ]
+                    if confident:  # decision_engine also requires the breach to persist
+                        streaks: dict = {}
+                        br = [rules.persisted(streaks, agent_id, act) for act in raw]
+                    else:
+                        br = [act != "none" for act in raw]
                     if agent_id == FAULTY:
                         hit = next((i for i in range(WARMUP_TICKS, len(br)) if br[i]), None)
                         if hit is not None and hit - WARMUP_TICKS <= DETECT_WITHIN_TICKS:

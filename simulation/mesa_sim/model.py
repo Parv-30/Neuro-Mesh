@@ -28,6 +28,9 @@ class NeuroTrustSimModel(Model):
         colluding_agent_ids: set[str] | None = None,
         collusion_delay_ticks: int = 0,
         dependency_edges: list[tuple[str, str]] | None = None,
+        fault_type: str = "generic",
+        fault_severity: float = 1.0,
+        scheduled_changes: list[dict] | None = None,
     ):
         super().__init__()
         self.schedule = RandomActivation(self)
@@ -39,6 +42,13 @@ class NeuroTrustSimModel(Model):
         # Legitimate correlation that collusion detection must NOT flag.
         self.dependency_edges = list(dependency_edges or [])
         self.tick_count = 0
+        # config/deployment changes applied this tick, for change.applied.
+        # scheduled_changes are harmless decoys ({"tick", "agent_id" (None =
+        # whole mesh), "kind", "summary"}): a change near an incident is a
+        # suspect, not proof, and the benchmark uses these to check that.
+        self.scheduled_changes = list(scheduled_changes or [])
+        self.pending_changes: list[dict] = []
+        self._change_seq = 0
 
         leader = SimAgent(
             "agent-leader",
@@ -46,6 +56,8 @@ class NeuroTrustSimModel(Model):
             role="leader",
             will_be_faulty="agent-leader" in faulty_agent_ids,
             fault_injection_delay_ticks=fault_injection_delay_ticks,
+            fault_type=fault_type,
+            fault_severity=fault_severity,
         )
         self.schedule.add(leader)
 
@@ -57,6 +69,8 @@ class NeuroTrustSimModel(Model):
                 role="worker",
                 will_be_faulty=agent_id in faulty_agent_ids,
                 fault_injection_delay_ticks=fault_injection_delay_ticks,
+                fault_type=fault_type,
+                fault_severity=fault_severity,
             )
             self.schedule.add(worker)
 
@@ -66,6 +80,22 @@ class NeuroTrustSimModel(Model):
         self._apply_dependencies()
         if self.tick_count >= self.collusion_delay_ticks and len(self.colluding_agent_ids) == 2:
             self._apply_collusion()
+        self._collect_changes()
+
+    def _collect_changes(self) -> None:
+        self.pending_changes = []
+        found = [(a.unique_id, a.pending_change) for a in self.schedule.agents if a.pending_change]
+        found += [(c.get("agent_id"), c) for c in self.scheduled_changes if c["tick"] == self.tick_count]
+        for agent_id, change in found:
+            self._change_seq += 1
+            self.pending_changes.append(
+                {
+                    "change_id": f"chg-{self._change_seq:04d}",
+                    "agent_id": agent_id,
+                    "kind": change["kind"],
+                    "summary": change["summary"],
+                }
+            )
 
     KNOCK_ON_FAILURE_P = 0.6
 

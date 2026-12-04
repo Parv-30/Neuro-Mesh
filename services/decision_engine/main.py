@@ -78,11 +78,19 @@ async def _publish_decision(agent_id: str, role: str, action: str, rule: str, in
             await session.commit()
 
 
+_trust_breach_streaks: dict[str, tuple[str, int]] = {}
+
+
 async def on_trust_score(event: TrustScore) -> None:
     _latest_trust[event.agent_id] = event
     await _publish_fusion_signal(event.agent_id)
 
     decision = rules.evaluate(event.role, event.trust_score, event.alpha, event.beta)
+    # a confident breach must also persist across consecutive readings
+    # called on every reading so that a clear one resets the streak
+    persistent = rules.persisted(_trust_breach_streaks, event.agent_id, decision.action)
+    if decision.action != "none" and not persistent:
+        decision = rules.Decision(action="none", rule="breach not yet persistent")
 
     if decision.action != "none" and not await _cooldown_ok(event.agent_id, decision.action):
         return

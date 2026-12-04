@@ -104,3 +104,26 @@ def test_too_little_evidence_never_breaches():
     # ~2 real observations -- seen redistributing healthy workers at startup
     assert rules.evaluate("worker", 1 / 3, alpha=2.0, beta=4.0).action == "none"
     assert rules.evaluate("worker", 0.2, alpha=1.0, beta=4.0).action == "none"
+
+
+def test_breach_must_persist_and_a_clear_reading_resets_it():
+    streaks = {}
+    assert not rules.persisted(streaks, "a", "reassign_leader")
+    assert not rules.persisted(streaks, "a", "reassign_leader")
+    assert not rules.persisted(streaks, "a", "none")  # clear reading resets
+    assert not rules.persisted(streaks, "a", "reassign_leader")
+    assert not rules.persisted(streaks, "a", "reassign_leader")
+    assert rules.persisted(streaks, "a", "reassign_leader")
+
+
+def test_streaks_are_per_agent_and_per_action():
+    streaks = {}
+    for _ in range(2):
+        rules.persisted(streaks, "a", "redistribute_tasks")
+    assert not rules.persisted(streaks, "a", "reassign_leader")  # different action restarts
+    assert not rules.persisted(streaks, "b", "redistribute_tasks")
+
+
+def test_startup_bad_luck_is_below_the_evidence_floor():
+    # live case: healthy leader, 3 critical failures in its first 6 tasks
+    assert rules.evaluate("leader", 4 / 11, alpha=4.0, beta=7.0).action == "none"

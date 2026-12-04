@@ -31,6 +31,7 @@ SERVICE_MAP = {
     "anomaly_detection": "http://anomaly_detection:8000",
     "trust_forecast": "http://trust_forecast:8000",
     "collusion_detection": "http://collusion_detection:8000",
+    "incident_detective": "http://incident_detective:8000",
     "federated_learning": "http://federated_learning:8000",
     "agent_isolation": "http://agent_isolation:8000",
     "dashboard": "http://dashboard:8000",
