@@ -289,8 +289,10 @@ mesh; `decision_engine` alone acts.
 
 - **Incidents.** Anomaly flags, security risk above the watch band,
   collusion flags, decisions and missed heartbeats open an incident (one
-  open incident per agent; one per collusion group). It collects signals
-  for 30s, then freezes a snapshot — digital twins of the flagged agents
+  collecting incident per agent; one per collusion group). It collects
+  signals for 30s, then freezes a snapshot; after that it never widens —
+  a signal naming an agent it does not cover (a collusion flag arriving
+  mid-investigation) opens its own incident for the group — digital twins of the flagged agents
   and every peer, trust, security state, and config changes/deployments
   from the last 15 minutes — and is investigated from a one-at-a-time
   queue. Handlers only record; restarts requeue unfinished work; an agent

@@ -121,8 +121,14 @@ def route(signal: Signal, open_incidents: list[OpenIncident], last_reported: dic
     out of a new incident (and if that leaves nobody, it is suppressed)."""
     wanted = set(signal.agent_ids)
     matches = [i for i in open_incidents if i.status in OPEN_STATUSES and i.agent_ids & wanted]
-    if matches:
-        target = min(matches, key=lambda i: i.opened_at)
+    # Only a collecting incident may widen: once investigating, its snapshot
+    # is frozen, so a signal that brings in new agents (e.g. a collusion
+    # flag naming a second agent) would be "covered" by a report that never
+    # looked at them. Such a signal opens its own incident for the group.
+    collecting = [i for i in matches if i.status == "collecting"]
+    covering = [i for i in matches if i.status == "investigating" and wanted <= i.agent_ids]
+    if collecting or covering:
+        target = min(collecting or covering, key=lambda i: i.opened_at)
         return Route("attach", incident_id=target.id, agent_ids=sorted(wanted | target.agent_ids))
     fresh = sorted(a for a in wanted if signal.ts - last_reported.get(a, float("-inf")) >= REPORT_COOLDOWN_S)
     if not fresh:

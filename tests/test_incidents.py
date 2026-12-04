@@ -214,3 +214,15 @@ def test_compare_agents_flags_lockstep_only():
     assert hit["evidence_id"] == "pair-a-b" and hit["data"]["lockstep"] and hit["data"]["comms_corr"] > 0.9
     assert not t.compare_agents("c", "d")[0]["data"]["lockstep"]
     assert "pair-a-b" in t.seen
+
+
+def test_investigating_incident_never_widens():
+    """Its snapshot is frozen: a collusion flag naming a new agent opens
+    its own incident for the whole group instead of being swallowed."""
+    inc = OpenIncident("inc-1", {"b"}, 1000.0, "investigating")
+    r = route(sig(["b", "c"], kind="collusion", ts=1100), [inc], {})
+    assert r.action == "open" and r.agent_ids == ["b", "c"]
+    # a later signal for b goes to the new collecting incident, not the frozen one
+    new = OpenIncident("inc-2", {"b", "c"}, 1100.0, "collecting")
+    r = route(sig(["b"], ts=1110), [inc, new], {})
+    assert (r.action, r.incident_id) == ("attach", "inc-2")
